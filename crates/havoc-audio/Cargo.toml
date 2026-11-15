@@ -1,0 +1,15 @@
+[package]
+name = "havoc-audio"
+description = "H.A.V.O.C.: eight emulated SIDs for the effects engine, and streamed music"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+havoc = { path = "../havoc" }
+resid-rs = "1.1"
+symphonia = { version = "0.6", default-features = false, features = ["ogg", "vorbis"] }
+
+[lints]
+workspace = true

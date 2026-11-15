@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.spv binary
+*.ogg binary
+*.bin binary

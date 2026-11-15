@@ -1,0 +1,29 @@
+[package]
+name = "havocpi"
+description = "H.A.V.O.C. for the Raspberry Pi and the desktop: SDL3, Vulkan, eight emulated SIDs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "havoc"
+path = "src/main.rs"
+
+[dependencies]
+havoc = { path = "../havoc" }
+havoc-audio = { path = "../havoc-audio" }
+shara-gsp = { path = "../shara-gsp" }
+shara-crt = { path = "../shara-crt" }
+ash = "0.38"
+
+# SDL3 is compiled from source where no system library is expected (CMake and a C compiler), and taken
+# from the system (pkg-config, libsdl3-dev) on Linux and the Raspberry Pi.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+sdl3 = { version = "0.22", features = ["ash", "build-from-source"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+sdl3 = { version = "0.22", features = ["ash", "use-pkg-config"] }
+
+[lints]
+workspace = true

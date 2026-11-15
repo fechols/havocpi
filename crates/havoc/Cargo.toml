@@ -1,0 +1,28 @@
+[package]
+name = "havoc"
+description = "H.A.V.O.C.: the portable game library (simulation, projection, draw commands, effects engine)"
+version = "0.1.6"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "havoc"
+path = "src/lib.rs"
+
+# Host tools: reference snapshots (the CPU rasteriser) and effects fixtures.
+[[bin]]
+name = "havoc-tools"
+path = "src/main.rs"
+required-features = ["host-tools"]
+
+[dependencies]
+
+[features]
+default = ["host-tools"]
+# The campaign generator (`host`), which needs std.
+host-tools = []
+span-buffer = []
+span-front-to-back = ["span-buffer"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("mos"))'] }

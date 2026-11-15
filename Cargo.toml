@@ -1,0 +1,29 @@
+# H.A.V.O.C. for the Raspberry Pi: the C64 Ultimate rail shooter on Vulkan, shown through a CRT model.
+[workspace]
+resolver = "3"
+members = ["crates/havoc", "crates/shara-gsp", "crates/shara-crt", "crates/havoc-audio", "crates/havocpi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.95"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# resid-rs does its sample interpolation in i16 where the C++ reSID promotes to int; with overflow checks
+# the port panics on large consecutive sample swings instead of wrapping.
+[profile.dev.package.resid-rs]
+overflow-checks = false
