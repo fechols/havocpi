@@ -23,6 +23,10 @@ pub const TRANSITION_TICKS: u16 = 400;
 /// Fixed camera-space backdrop geometry; nearer scene geometry still occludes it.
 pub(crate) const STATIC_SKY: u8 = 2;
 const PLAYER_Z: i16 = 180;
+/// Beats a barrel roll spins for.
+const ROLL_TICKS: u8 = 25;
+/// Beats an explosion grows for.
+const EXPLOSION_TICKS: u8 = 18;
 const SPEED: i16 = 8;
 /// The second player's ship joins and returns to the right of the first's lane.
 const SECOND_SHIP_X: i16 = 48;
@@ -118,6 +122,8 @@ static SHADOW_LEVELS: [u8; 3] = {
 mod enemies;
 pub mod flight;
 mod math;
+pub mod rate;
+use rate::Rate;
 use flight::Flight;
 use math::swept_z;
 
@@ -432,8 +438,10 @@ pub(crate) struct Ship {
     roll_cooldown: u8,
     roll_direction: i8,
     respawn_ticks: u8,
-    // Keeps the record an even length, so no padding byte joins the swap.
-    spare: u8,
+    /// The phase the barrel roll began at (`since`; always 0 at 50 Hz).
+    /// Also keeps the record an even length, so no padding byte joins the
+    /// swap.
+    roll_born: u8,
 }
 impl Ship {
     const EMPTY: Self = Self {
@@ -454,7 +462,7 @@ impl Ship {
         roll_cooldown: 0,
         roll_direction: 0,
         respawn_ticks: 0,
-        spare: 0,
+        roll_born: 0,
     };
 }
 
@@ -502,7 +510,8 @@ pub struct Game {
     roll_direction: i8,
     // Respawning mode's delay; in co-op, also a downed ship's return delay.
     respawn_ticks: u8,
-    spare: u8,
+    // `Ship::roll_born`.
+    roll_born: u8,
     // Kept beside the leading ship so co-op code addresses both with
     // short offsets.
     /// The second player's ship while the first player's occupies the
@@ -572,6 +581,36 @@ pub struct Game {
     damage_feedback_tick: u16,
     // Adds only boosted travel to the continuous dust clock, never combat time.
     extra_travel_ticks: u16,
+    /// The 120 Hz game's state; the C64 ticks at 50 Hz and has none.
+    #[cfg(not(target_arch = "mos"))]
+    tempo: Tempo,
+}
+
+/// The state a game ticking faster than its 50 Hz beat needs (`rate`), kept
+/// apart so the C64's resident `Game` stays exactly the original.
+#[cfg(not(target_arch = "mos"))]
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[repr(C)]
+struct Tempo {
+    /// The tick rate: 120 Hz when set, the original 50 Hz otherwise.
+    fast: bool,
+    /// Twelfths of a beat elapsed after the current tick.
+    phase: u8,
+    /// Twelfths of a rail unit travelled beyond `stage_ticks` (or
+    /// `transition_ticks`): the rail's exact position between whole units.
+    rail_fine: u8,
+    /// Twelfths of a beat of boosted travel beyond `extra_travel_ticks`.
+    travel_fine: u8,
+    /// The phase each explosion began at (`since`).
+    explosion_born: [u8; 6],
+    /// The actor slots filled during the current tick (`actor_rate`).
+    newborn: u16,
+}
+#[cfg(not(target_arch = "mos"))]
+impl Tempo {
+    const NEW: Self =
+        Self { fast: false, phase: 0, rail_fine: 0, travel_fine: 0, explosion_born: [0; 6], newborn: 0 };
 }
 
 // The leading ship fields must match `Ship` byte for byte.
@@ -594,8 +633,8 @@ const _: () = {
     assert!(offset_of!(Game, roll_cooldown) == offset_of!(Ship, roll_cooldown));
     assert!(offset_of!(Game, roll_direction) == offset_of!(Ship, roll_direction));
     assert!(offset_of!(Game, respawn_ticks) == offset_of!(Ship, respawn_ticks));
-    assert!(offset_of!(Game, spare) == offset_of!(Ship, spare));
-    assert!(offset_of!(Game, spare) + 1 == core::mem::size_of::<Ship>());
+    assert!(offset_of!(Game, roll_born) == offset_of!(Ship, roll_born));
+    assert!(offset_of!(Game, roll_born) + 1 == core::mem::size_of::<Ship>());
     assert!(offset_of!(Game, mode) >= core::mem::size_of::<Ship>());
 };
 
@@ -638,6 +677,8 @@ impl Game {
             damage_feedback_tick: 0,
             boost_cycle: 0,
             extra_travel_ticks: 0,
+            #[cfg(not(target_arch = "mos"))]
+            tempo: Tempo::NEW,
             pickups: [Pickup::EMPTY; 4],
             explosions: [Explosion::EMPTY; 6],
             audio: [AudioEvent {
@@ -667,7 +708,7 @@ impl Game {
             boss_started: false,
             boss_defeated: false,
             kills: 0,
-            spare: 0,
+            roll_born: 0,
             reserve: Ship::EMPTY,
             devices: 0,
             swapped: false,
@@ -1013,7 +1054,7 @@ impl Game {
         }
         self.view = view;
         // Enemy fire alternates between the flying ships each tick.
-        self.aim_turn = self.aim_turn.wrapping_add(1);
+        self.aim_turn = self.aim_turn.wrapping_add(self.beat() as u8);
         // SAFETY: `ship_target` returns one of this Game's ship positions.
         let aim = unsafe { *self.ship_target(self.aim_turn) };
         self.aim = [aim.x, aim.y];
@@ -1024,7 +1065,10 @@ impl Game {
     fn tick_boosts(&mut self) {
         self.each_ship(self.seated(), boost_ship);
         if self.boost_active() {
-            self.extra_travel_ticks = self.extra_travel_ticks.wrapping_add(1);
+            // Boosted beats in twelfths, carried like the rail's (`fine`).
+            let fine = self.travel_fine() + self.rate().inc;
+            self.extra_travel_ticks = self.extra_travel_ticks.wrapping_add((fine / rate::BEAT) as u16);
+            self.set_travel_fine(fine % rate::BEAT);
         }
     }
     /// Clearing a boss section awards each flying player a life.
@@ -1200,6 +1244,38 @@ impl Game {
     pub fn travel_ticks(&self) -> u16 {
         self.ticks.wrapping_add(self.extra_travel_ticks)
     }
+    /// The scene camera's height (`scene_camera_y`), its title and tour bob
+    /// following the beat's phase between whole ticks (`wave`).
+    #[inline(always)]
+    fn camera_y(&self) -> i16 {
+        #[cfg(not(target_arch = "mos"))]
+        if self.fast() && matches!(self.mode, Mode::Title | Mode::Attract) {
+            let base = if self.mode == Mode::Title { 0 } else { 40 };
+            return base + (self.wave(2) >> 6);
+        }
+        scene_camera_y(self.mode, self.view_y(), self.ticks)
+    }
+    /// `sin8(ticks >> shift)`, one step every `1 << shift` beats; at 120 Hz
+    /// blended toward the next step by the time elapsed within it, so the
+    /// title's drift and bob move on every tick.
+    #[inline(always)]
+    fn wave(&self, shift: u32) -> i16 {
+        let i = (self.ticks >> shift) as u8;
+        let a = crate::math::sin8(i);
+        if !self.fast() {
+            return a;
+        }
+        let period = (rate::BEAT as i32) << shift;
+        let elapsed = (self.ticks as i32 & ((1 << shift) - 1)) * rate::BEAT as i32 + self.phase() as i32;
+        let b = crate::math::sin8(i.wrapping_add(1));
+        a + ((b - a) as i32 * elapsed / period) as i16
+    }
+    /// `travel_ticks` and the twelfths of a beat beyond it, so the dust moves
+    /// on every tick. The remainder is always zero at 50 Hz.
+    pub fn travel_time(&self) -> (u16, u8) {
+        let fine = self.phase() + self.travel_fine();
+        (self.travel_ticks().wrapping_add((fine / rate::BEAT) as u16), fine % rate::BEAT)
+    }
     /// The world travels at boost speed while either ship is boosting.
     #[inline(always)]
     pub fn boost_active(&self) -> bool {
@@ -1209,6 +1285,172 @@ impl Game {
     #[inline(always)]
     fn ship_boost(&self) -> bool {
         self.controls.flags & BOOST_ACTIVE != 0
+    }
+    /// Run the simulation at 50 ticks a second (the original: every tick is
+    /// one 20 ms beat) or at 120 (twelve ticks are five beats; `rate`).
+    pub fn set_tick_hz(&mut self, hz: u32) {
+        assert!(hz == 50 || hz == 120, "the simulation ticks at 50 or 120 Hz");
+        #[cfg(target_arch = "mos")]
+        assert!(hz == 50, "the C64 ticks at 50 Hz");
+        #[cfg(not(target_arch = "mos"))]
+        {
+            self.tempo = Tempo { fast: hz == 120, ..Tempo::NEW };
+        }
+    }
+    #[inline(always)]
+    pub fn tick_hz(&self) -> u32 {
+        if self.fast() { 120 } else { 50 }
+    }
+    /// Whether the game ticks at 120 Hz. Never on the C64, where this is a
+    /// constant so every fractional term folds away.
+    #[inline(always)]
+    fn fast(&self) -> bool {
+        #[cfg(target_arch = "mos")]
+        return false;
+        #[cfg(not(target_arch = "mos"))]
+        self.tempo.fast
+    }
+    /// Twelfths of a beat elapsed after the current tick (always 0 at 50 Hz).
+    #[inline(always)]
+    fn phase(&self) -> u8 {
+        #[cfg(target_arch = "mos")]
+        return 0;
+        #[cfg(not(target_arch = "mos"))]
+        self.tempo.phase
+    }
+    /// The current tick's place in the beat: the phase before it is one
+    /// tick's length before the phase after it.
+    #[inline(always)]
+    fn rate(&self) -> Rate {
+        if self.fast() {
+            Rate { pre: (self.phase() + rate::BEAT - rate::FAST_INC) % rate::BEAT, inc: rate::FAST_INC }
+        } else {
+            Rate::WHOLE
+        }
+    }
+    /// Whether a beat completes during the current tick: timers, ages and
+    /// fire gates advance only then.
+    #[inline(always)]
+    fn beat(&self) -> bool {
+        self.rate().beat()
+    }
+    /// The current tick's share of a per-beat step.
+    #[inline(always)]
+    fn st(&self, v: i16) -> i16 {
+        self.rate().step(v)
+    }
+    #[inline(always)]
+    fn advance_phase(&mut self) {
+        #[cfg(not(target_arch = "mos"))]
+        {
+            self.tempo.phase = (self.tempo.phase + self.rate().inc) % rate::BEAT;
+        }
+    }
+    /// Twelfths of a beat from `born` (the phase recorded when an effect
+    /// began) to now, beyond the whole beats its timer has counted: negative
+    /// until the beat it began in completes. Always zero at 50 Hz.
+    #[inline(always)]
+    fn since(&self, born: u8) -> i16 {
+        self.phase() as i16 - born as i16
+    }
+    /// The share of `per_beat` (a change a beat) covered since `born`
+    /// beyond the whole beats counted: what interpolates an effect between
+    /// beats. Always zero at 50 Hz.
+    #[inline(always)]
+    fn tween(&self, per_beat: i16, born: u8) -> i16 {
+        (self.since(born) * per_beat).div_euclid(rate::BEAT as i16)
+    }
+    /// The rail's remainder (`Tempo::rail_fine`); always zero at 50 Hz.
+    #[inline(always)]
+    fn rail_fine(&self) -> u8 {
+        #[cfg(target_arch = "mos")]
+        return 0;
+        #[cfg(not(target_arch = "mos"))]
+        self.tempo.rail_fine
+    }
+    #[inline(always)]
+    fn set_rail_fine(&mut self, _v: u8) {
+        #[cfg(not(target_arch = "mos"))]
+        {
+            self.tempo.rail_fine = _v;
+        }
+    }
+    /// The dust clock's remainder (`Tempo::travel_fine`); always zero at 50 Hz.
+    #[inline(always)]
+    fn travel_fine(&self) -> u8 {
+        #[cfg(target_arch = "mos")]
+        return 0;
+        #[cfg(not(target_arch = "mos"))]
+        self.tempo.travel_fine
+    }
+    #[inline(always)]
+    fn set_travel_fine(&mut self, _v: u8) {
+        #[cfg(not(target_arch = "mos"))]
+        {
+            self.tempo.travel_fine = _v;
+        }
+    }
+    /// The rate an actor moves at this tick. A newborn spawned on this beat
+    /// tick (`tick` spawns only on beats) takes its spawn beat's whole step,
+    /// as at 50 Hz, plus the rest of the tick.
+    #[inline(always)]
+    fn actor_rate(&self, _slot: usize) -> Rate {
+        #[cfg(not(target_arch = "mos"))]
+        if self.tempo.newborn & (1 << _slot) != 0 {
+            debug_assert!(self.beat());
+            return Rate { pre: 0, inc: rate::BEAT + self.phase() };
+        }
+        self.rate()
+    }
+    #[inline(always)]
+    fn mark_newborn(&mut self, _slot: usize) {
+        #[cfg(not(target_arch = "mos"))]
+        {
+            self.tempo.newborn |= 1 << _slot;
+        }
+    }
+    #[inline(always)]
+    fn clear_newborn(&mut self) {
+        #[cfg(not(target_arch = "mos"))]
+        {
+            self.tempo.newborn = 0;
+        }
+    }
+    /// Rail units a beat: two while boosting.
+    #[inline(always)]
+    fn rail_speed(&self) -> u8 {
+        1 + self.boost_active() as u8
+    }
+    /// The rail's travel during the current tick at `speed` units a beat,
+    /// from its exact position: whole units and the twelfths left over. At
+    /// 50 Hz the remainder is always zero.
+    #[inline(always)]
+    fn rail_ahead(&self, speed: u8) -> (u16, u8) {
+        let fine = self.rail_fine() + self.rate().inc * speed;
+        ((fine / rate::BEAT) as u16, fine % rate::BEAT)
+    }
+    /// Advance a rail clock by the current tick's travel, stopping at `end`
+    /// (where the remainder is dropped).
+    #[inline(always)]
+    fn advance_rail(&mut self, clock: u16, speed: u8, end: u16) -> u16 {
+        let (step, fine) = self.rail_ahead(speed);
+        let next = (clock + step).min(end);
+        self.set_rail_fine(if next == end { 0 } else { fine });
+        next
+    }
+    /// Twelfths of a rail unit travelled beyond `scenery_ticks`, so scenery
+    /// scrolls every tick: the rail's own remainder, which stands still
+    /// whenever the rail does. Always zero at 50 Hz.
+    pub fn rail_fraction(&self) -> u8 {
+        self.rail_fine()
+    }
+    /// `stage_ticks` as it stood when the beat completing in this tick
+    /// completed: the rail position the 50 Hz game would have on this beat.
+    /// Only meaningful on a beat tick; equal to `stage_ticks` at 50 Hz.
+    #[inline(always)]
+    fn beat_rail(&self) -> u16 {
+        let since = self.phase() as u16 * self.rail_speed() as u16;
+        (self.stage_ticks * rate::BEAT as u16 + self.rail_fine() as u16).saturating_sub(since) / rate::BEAT as u16
     }
     #[inline(always)]
     fn forward_speed(&self) -> i16 {
@@ -1224,7 +1466,7 @@ impl Game {
             self.controls.flags &= !(BOOST_PENDING | BOOST_ACTIVE);
             return;
         }
-        self.boost_cycle = self.boost_cycle.saturating_sub(1);
+        self.boost_cycle = self.boost_cycle.saturating_sub(self.beat() as u16);
         if self.controls.flags & BOOST_PENDING != 0 && self.boost_cycle == 0 {
             self.boost_cycle = BOOST_TICKS + BOOST_COOLDOWN_TICKS;
             self.sound_player(Effect::Roll);
@@ -1269,7 +1511,7 @@ impl Game {
         {
             None
         } else {
-            Some(-105 - scene_camera_y(self.mode, self.view_y(), self.ticks))
+            Some(-105 - self.camera_y())
         }
     }
     /// Black separates shadows from the Space Carrier's gray flight deck.
@@ -1309,7 +1551,7 @@ impl Game {
     #[inline(never)]
     #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
     pub fn scenery_camera_y(&self) -> i16 {
-        scene_camera_y(self.mode, self.view_y(), self.ticks)
+        self.camera_y()
     }
     /// Sky color follows the active mission section in every camera mode.
     #[inline(never)]
@@ -1523,6 +1765,7 @@ impl Game {
         self.presentation_event = PresentationEvent::Reset;
         self.mode = mode;
         self.stage_ticks = stage_ticks;
+        self.set_rail_fine(0);
         self.stage_id = stage_id;
         #[cfg(any(test, feature = "host-tools"))]
         {
@@ -1539,6 +1782,9 @@ impl Game {
         // the complete value. Every field is an integer, bool, or fieldless enum.
         // Restore every enum using raw writes before accessing the value again;
         // this does not depend on an enum's unspecified physical representation.
+        // The tick rate and its phase belong to the platform, not to a run.
+        #[cfg(not(target_arch = "mos"))]
+        let (fast, phase) = (self.tempo.fast, self.tempo.phase);
         unsafe {
             let game = self as *mut Self;
             core::ptr::write_bytes(game.cast::<u8>(), 0, core::mem::size_of::<Self>());
@@ -1551,6 +1797,10 @@ impl Game {
                     pan: 0,
                 });
             }
+        }
+        #[cfg(not(target_arch = "mos"))]
+        {
+            self.tempo = Tempo { fast, phase, ..Tempo::NEW };
         }
         self.player.z = PLAYER_Z;
         self.menu_music_track = crate::digital::Track::HammondRocker as u8;
@@ -1600,8 +1850,9 @@ impl Game {
     #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn tick(&mut self, segment: &Segment<'_>, bank: &AssetBank<'_>) {
         self.bind_stage(segment);
+        self.advance_phase();
         self.tick_boosts();
-        self.ticks = self.ticks.wrapping_add(1);
+        self.ticks = self.ticks.wrapping_add(self.beat() as u16);
         if self.simulation_profile() == 7 {
             #[cfg(target_arch = "mos")]
             unsafe {
@@ -1616,7 +1867,7 @@ impl Game {
         }
         if self.mode == Mode::Playing {
             let boundary = SECTION_TICKS;
-            let next = (self.stage_ticks + 1 + self.boost_active() as u16).min(boundary);
+            let next = (self.stage_ticks + self.rail_ahead(self.rail_speed()).0).min(boundary);
             if next == boundary
                 && self.stage_id + 1 < assets::SEGMENT_COUNT
                 && (self.stage_info.boss_kind == 0 || self.boss_defeated)
@@ -1624,6 +1875,7 @@ impl Game {
                 // Retire outgoing hazards before handling this tick's live
                 // controls. Player projectiles and gestures remain intact.
                 self.stage_ticks = next;
+                self.set_rail_fine(0);
                 self.mode = Mode::Transition;
                 self.transition_ticks = 0;
                 if self.stage_info.boss_kind != 0 {
@@ -1646,7 +1898,7 @@ impl Game {
                 return;
             }
         } else {
-            self.menu_ticks += 1;
+            self.menu_ticks += self.beat() as u16;
         }
         let splitting = self.boss_split_ticks != 0;
         self.update_ships(bank, self.mode == Mode::Playing);
@@ -1655,14 +1907,17 @@ impl Game {
             self.update_explosions();
             return;
         }
-        self.stage_ticks = (self.stage_ticks + 1 + self.boost_active() as u16).min(SECTION_TICKS);
+        self.stage_ticks = self.advance_rail(self.stage_ticks, self.rail_speed(), SECTION_TICKS);
         let section = self.segment_index();
         if self.spawn_segment != section {
             self.spawn_segment = section;
             self.spawn_cursor = 0;
             self.repeat_spawn_cursor = 0;
         }
-        if segment.index() == section && bank.level() == section {
+        // Encounters spawn on the beat, at the rail position of the beat's
+        // end, as at 50 Hz: the newborn's first step (`update_actors_with`)
+        // relies on it.
+        if segment.index() == section && bank.level() == section && self.beat() {
             self.spawn_encounters(segment, bank);
         }
         #[cfg(target_arch = "mos")]
@@ -1705,7 +1960,7 @@ impl Game {
                 } else if self.menu_activity || self.controls.bits != 0 {
                     self.menu_ticks = 0;
                 } else {
-                    self.menu_ticks += 1;
+                    self.menu_ticks += self.beat() as u16;
                     if self.menu_ticks == ATTRACT_TICKS {
                         self.reset_scene(Mode::Attract, 0, 0);
                     }
@@ -1721,7 +1976,7 @@ impl Game {
                     self.reset_scene(Mode::Title, 0, 0);
                     return;
                 }
-                self.menu_ticks += 1;
+                self.menu_ticks += self.beat() as u16;
                 if self.menu_ticks == ATTRACT_TICKS {
                     let next = match self.stage_id {
                         0 => 1,
@@ -1739,14 +1994,14 @@ impl Game {
                     }
                     return;
                 }
-                self.stage_ticks += 1;
+                self.stage_ticks = self.advance_rail(self.stage_ticks, 1, u16::MAX);
             }
             Mode::Victory | Mode::GameOver => {
                 self.tick_terminal();
             }
             Mode::Respawning => {
                 self.update_explosions();
-                self.respawn_ticks = self.respawn_ticks.saturating_sub(1);
+                self.respawn_ticks = self.respawn_ticks.saturating_sub(self.beat() as u8);
                 if self.respawn_ticks == 0 {
                     self.respawn();
                 }
@@ -1759,8 +2014,7 @@ impl Game {
                 self.update_ships(bank, true);
                 self.update_shots(bank);
                 self.update_explosions();
-                self.transition_ticks = (self.transition_ticks + 1 + self.boost_active() as u16)
-                    .min(TRANSITION_TICKS);
+                self.transition_ticks = self.advance_rail(self.transition_ticks, self.rail_speed(), TRANSITION_TICKS);
                 if self.transition_ticks == TRANSITION_TICKS {
                     self.transition_ticks = 0;
                     self.mode = Mode::Playing;
@@ -1790,7 +2044,7 @@ impl Game {
         if self.mode == Mode::Victory && self.menu_ticks < crate::victory::REVEAL_TICKS {
             // Consume every reveal gesture, including the tick that reaches the
             // result screen. A held fire button cannot skip or restart it.
-            self.menu_ticks += 1;
+            self.menu_ticks += self.beat() as u16;
         } else if self.controls.flags & START_PENDING != 0 {
             if self.mode == Mode::Victory {
                 self.reset_scene(Mode::Title, 0, 0);
@@ -1805,14 +2059,19 @@ impl Game {
     #[cfg_attr(target_arch = "mos", export_name = "game_update_player_controls")]
     #[allow(improper_ctypes_definitions)]
     extern "C" fn update_player_controls(&mut self, bank: &AssetBank<'_>) {
-        self.invulnerability = self.invulnerability.saturating_sub(1);
-        self.hit_flash_ticks = self.hit_flash_ticks.saturating_sub(1);
-        self.roll_ticks = self.roll_ticks.saturating_sub(1);
-        self.roll_cooldown = self.roll_cooldown.saturating_sub(1);
-        self.shot_cooldown = self.shot_cooldown.saturating_sub(1);
+        // Timers count beats; steering and fresh presses act on every tick.
+        let beat = self.beat() as u8;
+        self.invulnerability = self.invulnerability.saturating_sub(beat);
+        self.hit_flash_ticks = self.hit_flash_ticks.saturating_sub(beat);
+        self.roll_ticks = self.roll_ticks.saturating_sub(beat);
+        self.roll_cooldown = self.roll_cooldown.saturating_sub(beat);
+        self.shot_cooldown = self.shot_cooldown.saturating_sub(beat);
         if self.controls.roll_pending != 0 && self.roll_cooldown == 0 {
             self.roll_direction = self.controls.roll_pending;
-            self.roll_ticks = 25;
+            self.roll_ticks = ROLL_TICKS;
+            if self.fast() {
+                self.roll_born = self.phase();
+            }
             self.roll_cooldown = 50;
             self.sound_player(Effect::Roll);
         }
@@ -1841,7 +2100,8 @@ impl Game {
             0
         };
         let bits = (self.controls.bits & !BOOST) | if self.ship_boost() { BOOST } else { 0 };
-        flight::step(&mut self.player, &mut self.flight, bits, push);
+        let rate = self.rate();
+        flight::step(&mut self.player, &mut self.flight, bits, push, rate);
     }
     #[inline(never)]
     #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
@@ -1942,7 +2202,7 @@ impl Game {
     #[inline(never)]
     #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn spawn_encounters(&mut self, segment: &Segment<'_>, bank: &AssetBank<'_>) {
-        let local = self.stage_ticks * 8;
+        let local = self.beat_rail() * 8;
         loop {
             let original = segment.spawn_distance(self.spawn_cursor, 0);
             let repeat = segment.spawn_distance(self.repeat_spawn_cursor, ENEMY_REPEAT_DISTANCE);
@@ -2064,6 +2324,7 @@ impl Game {
                     else { spec.speed + (self.forward_speed() - SPEED) as u8 },
             };
             self.actor_hit_flash_ticks[slot] = 0;
+            self.mark_newborn(slot);
         }
     }
     #[cfg(not(target_arch = "mos"))]
@@ -2080,24 +2341,35 @@ impl Game {
     fn update_actors_with(
         &mut self,
         bank: &AssetBank<'_>,
-        step: unsafe extern "C" fn(*mut Actor, *const Vec3, u8) -> u8,
+        step: unsafe extern "C" fn(*mut Actor, *const Vec3, u8, Rate) -> u8,
     ) {
         for i in 0..ACTORS {
             let mut a = self.actors[i];
             if a.kind == 0 {
                 continue;
             }
-            a.age = a.age.wrapping_add(1);
+            let rate = self.actor_rate(i);
+            a.age = a.age.wrapping_add(rate.beat() as u16);
             let obstacle = matches!(a.kind, assets::BUILDING | assets::ROCK);
             let old_z = a.pos.z;
-            a.pos.z -= self.forward_speed() - SPEED;
+            a.pos.z -= rate.step(self.forward_speed() - SPEED);
             let attack = if obstacle {
-                a.pos.z -= SPEED;
+                a.pos.z -= rate.step(SPEED);
                 0
             } else {
-                unsafe { step(&mut a, self.ship_target(i as u8), i as u8) }
+                // The pattern moves every tick; its fire gate reads the age,
+                // which only a beat advances.
+                let fire = unsafe { step(&mut a, self.ship_target(i as u8), i as u8, rate) };
+                if rate.beat() { fire } else { 0 }
             };
-            a.approach_speed = (old_z - a.pos.z).clamp(0, 31) as u8;
+            // The closing speed per beat (missile guidance leads by it).
+            let closed = old_z - a.pos.z;
+            a.approach_speed = if rate.inc == rate::BEAT {
+                closed
+            } else {
+                ((closed as i32 * rate::BEAT as i32 + rate.inc as i32 / 2) / rate.inc as i32) as i16
+            }
+            .clamp(0, 31) as u8;
             if attack != 0 {
                 self.enemy_attack(actor_center_sim(&a, bank), attack);
             }
@@ -2131,6 +2403,7 @@ impl Game {
             }
             self.actors[i] = a;
         }
+        self.clear_newborn();
     }
     #[cfg(not(target_arch = "mos"))]
     fn update_boss(&mut self) {
@@ -2151,13 +2424,22 @@ impl Game {
     #[inline(never)]
     #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn update_boss_for(&mut self, kind: u8) {
-        if kind == 0 || self.stage_ticks < self.boss_start_ticks() || self.boss_defeated {
+        if kind == 0 || self.boss_defeated {
             return;
         }
+        // The boss arrives on the beat whose end reaches its start, as at
+        // 50 Hz, and takes that beat's whole step plus the rest of the tick.
+        let arriving = self.beat() && self.beat_rail() >= self.boss_start_ticks();
+        if !(self.boss_started || arriving) {
+            return;
+        }
+        let rate = if self.boss_started { self.rate() } else { Rate { pre: 0, inc: rate::BEAT + self.phase() } };
         if !self.boss_started { self.sound(Effect::BossArrival, 0); }
         self.boss_started = true;
         if self.boss_split_ticks != 0 { return; }
-        if self.boss_phase == 0 { self.bosses[0].pos.z = (self.bosses[0].pos.z - 8).max(680); }
+        if self.boss_phase == 0 { self.bosses[0].pos.z = (self.bosses[0].pos.z - rate.step(8)).max(680); }
+        // The attack cadence counts beats.
+        if !self.beat() { return; }
         let divisor = self.boss_divisor();
         for index in 0..self.boss_count() {
             let boss = self.bosses[index];
@@ -2202,17 +2484,20 @@ impl Game {
             }
             if s.kind == 3 {
                 let mut target = self.missile_lock(i);
-                self.steer_missile(&mut s, &mut target, bank);
-                self.set_missile_lock(i, target);
+                // Guidance turns the missile once a beat; it flies every tick.
+                if self.beat() {
+                    self.steer_missile(&mut s, &mut target, bank);
+                    self.set_missile_lock(i, target);
+                }
             }
             let old_z = s.pos.z;
-            s.pos.x += s.dx as i16;
-            s.pos.y += s.dy as i16;
-            s.pos.z += match s.kind {
+            s.pos.x += self.st(s.dx as i16);
+            s.pos.y += self.st(s.dy as i16);
+            s.pos.z += self.st(match s.kind {
                 1 => 48,
                 3 => 32,
                 _ => -18 - (self.forward_speed() - SPEED),
-            };
+            });
             if s.pos.z > 2400
                 || s.pos.z < crate::render::NEAR
                 || s.pos.x.abs() > 1000
@@ -2616,6 +2901,7 @@ impl Game {
         self.presentation_event = PresentationEvent::Reset;
         self.stage_ticks = 0;
         self.transition_ticks = 0;
+        self.set_rail_fine(0);
         self.spawn_segment = self.segment_index();
         self.spawn_cursor = 0;
         self.repeat_spawn_cursor = 0;
@@ -2685,7 +2971,8 @@ impl Game {
     #[inline(never)]
     #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn update_pickups(&mut self) {
-        let speed = self.forward_speed();
+        let speed = self.st(self.forward_speed());
+        let pull = self.st(PICKUP_MAGNET_SPEED);
         for i in 0..self.pickups.len() {
             // SAFETY: `p` is a raw pointer into `self.pickups`, used only
             // between whole-Game accesses (`ships_near` reads, and
@@ -2706,8 +2993,8 @@ impl Game {
                             // leaving the collection hitbox unchanged and allowing
                             // steering to outrun it.
                             let ship = if near & 1 != 0 { self.player } else { self.reserve.player };
-                            (*p).pos.x = magnet_coordinate((*p).pos.x, ship.x);
-                            (*p).pos.y = magnet_coordinate((*p).pos.y, ship.y);
+                            (*p).pos.x = magnet_coordinate((*p).pos.x, ship.x, pull);
+                            (*p).pos.y = magnet_coordinate((*p).pos.y, ship.y, pull);
                         }
                     }
                     if depth.wrapping_add(24) as u16 <= 48 {
@@ -2747,17 +3034,22 @@ impl Game {
             .unwrap_or((self.ticks as usize) % 6);
         self.explosions[index] = Explosion {
             pos,
-            ticks: 18,
+            ticks: EXPLOSION_TICKS,
             color,
         };
+        #[cfg(not(target_arch = "mos"))]
+        {
+            self.tempo.explosion_born[index] = self.phase();
+        }
     }
     #[inline(never)]
     #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn update_explosions(&mut self) {
-        let speed = self.forward_speed();
+        let speed = self.st(self.forward_speed());
+        let beat = self.beat() as u8;
         for e in &mut self.explosions {
             if e.ticks > 0 {
-                e.ticks -= 1;
+                e.ticks -= beat;
                 e.pos.z -= speed;
             }
         }
@@ -2863,7 +3155,7 @@ impl Game {
         if self.shadow_ground_y().is_none() {
             return;
         }
-        let camera_y = scene_camera_y(self.mode, self.view_y(), self.ticks);
+        let camera_y = self.camera_y();
         // Insert important gameplay objects ahead of the already-collected decorations.
         let mut priority = 0u8;
         if matches!(
@@ -3009,7 +3301,7 @@ impl Game {
         let ship = if self.coop() && !ship_flying(self.front()) { &self.reserve } else { self.front() };
         let point = Vec3 {
             x: ship.player.x,
-            y: ship.player.y - scene_camera_y(self.mode, self.view_y(), self.ticks),
+            y: ship.player.y - self.camera_y(),
             z: crate::reticle::DISTANCE,
         };
         #[cfg(target_arch = "mos")]
@@ -3046,7 +3338,7 @@ impl Game {
             // on its firing line. Menus float around their authored framing.
             // Follow a quarter of vertical movement so the lowest banked hull
             // stays above the cockpit while neutral targets remain exposed.
-            camera_y: scene_camera_y(self.mode, self.view_y(), self.ticks),
+            camera_y: self.camera_y(),
             color_override: 0,
             extra_flags: 0,
         };
@@ -3140,10 +3432,15 @@ impl Game {
             }
             sink.finish_group(checkpoint);
         }
-        for e in &self.explosions {
+        for (_index, e) in self.explosions.iter().enumerate() {
             if e.ticks > 0 {
                 let checkpoint = sink.begin_group();
-                diamond(sink, e.pos, 4 + (18 - e.ticks) as i16 * 3, e.color);
+                // Three units a beat, and its share of them since the beat.
+                #[cfg(not(target_arch = "mos"))]
+                let grown = self.tween(3, self.tempo.explosion_born[_index]);
+                #[cfg(target_arch = "mos")]
+                let grown = 0;
+                diamond(sink, e.pos, 4 + (EXPLOSION_TICKS - e.ticks) as i16 * 3 + grown, e.color);
                 sink.finish_group(checkpoint);
             }
         }
@@ -3183,7 +3480,8 @@ impl Game {
                 if !proxy {
                     let checkpoint = sink.begin_group();
                     let roll = if bank.enemy(a.kind).render_mode == 1 {
-                        (a.age as u8).wrapping_mul(2)
+                        // Two steps a beat, and its share of them since the beat.
+                        (a.age as u8).wrapping_mul(2).wrapping_add(self.tween(2, 0) as u8)
                     } else {
                         0
                     };
@@ -3191,7 +3489,14 @@ impl Game {
                     // collision alignment while keeping terrestrial meshes still.
                     let space_rock = self.stage_info.theme >= assets::FIRST_ORBITAL_THEME
                         && a.kind == assets::ROCK;
-                    let pitch = if space_rock { (a.age as u8) >> 1 } else { 0 };
+                    // One step every two beats, counted in twelfths at 120 Hz.
+                    let pitch = if !space_rock {
+                        0
+                    } else if self.fast() {
+                        ((a.age as u32 * rate::BEAT as u32 + self.phase() as u32) / (2 * rate::BEAT as u32)) as u8
+                    } else {
+                        (a.age as u8) >> 1
+                    };
                     let position = if space_rock {
                         actor_center(*a, bank)
                     } else {
@@ -3253,6 +3558,7 @@ impl Game {
             sink,
             segment,
             self.scenery_ticks(),
+            self.rail_fraction(),
             self.segment_index(),
             self.transition_progress(),
             self.scenery_camera_y(),
@@ -3297,10 +3603,7 @@ impl Game {
         if matches!(self.mode, Mode::Title | Mode::Attract) {
             // One horizontal cycle takes 512 ticks (10.24 s); the smaller
             // vertical float takes 1024 ticks (20.48 s), on both PAL and NTSC.
-            [
-                crate::math::sin8((self.ticks >> 1) as u8) >> 2,
-                crate::math::sin8((self.ticks >> 2) as u8) >> 5,
-            ]
+            [self.wave(1) >> 2, self.wave(2) >> 5]
         } else {
             #[cfg(target_arch = "mos")]
             {
@@ -3337,8 +3640,12 @@ impl Game {
         // Negative angles lower the right wing (clockwise from the cockpit),
         // the bank's sense for a right turn, so a right roll spins negative.
         let bank = (ship.flight.bank >> 8) as u8;
-        let roll = if ship.roll_ticks > 0 {
-            ((25 - ship.roll_ticks) as i16 * 256 / 25 * -(ship.roll_direction as i16)) as u8
+        let roll = if ship.roll_ticks > 0 && self.fast() {
+            // Twelfths of a beat since the roll began, of the roll's whole span.
+            let elapsed = (ROLL_TICKS - ship.roll_ticks) as i32 * rate::BEAT as i32 + self.since(ship.roll_born) as i32;
+            (elapsed * 256 / (ROLL_TICKS as i32 * rate::BEAT as i32) * -(ship.roll_direction as i32)) as u8
+        } else if ship.roll_ticks > 0 {
+            ((ROLL_TICKS - ship.roll_ticks) as i16 * 256 / ROLL_TICKS as i16 * -(ship.roll_direction as i16)) as u8
         } else {
             0
         }
@@ -3386,6 +3693,7 @@ impl Game {
             sink,
             segment,
             self.stage_ticks,
+            0,
             self.segment_index(),
             None,
             0,
@@ -3658,14 +3966,15 @@ fn close_xy(a: Vec3, b: Vec3, radius: i16) -> bool {
 }
 #[inline(never)]
 #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
-fn magnet_coordinate(current: i16, target: i16) -> i16 {
+fn magnet_coordinate(current: i16, target: i16, pull: i16) -> i16 {
     // The caller has proved both axes are within 64 units. Narrow only that
     // bounded difference, keeping the coordinates and result fully signed.
+    // `pull` is this tick's share of PICKUP_MAGNET_SPEED.
     let delta = (target - current) as i8;
-    if delta > PICKUP_MAGNET_SPEED as i8 {
-        current + PICKUP_MAGNET_SPEED
-    } else if delta < -PICKUP_MAGNET_SPEED as i8 {
-        current - PICKUP_MAGNET_SPEED
+    if delta > pull as i8 {
+        current + pull
+    } else if delta < -pull as i8 {
+        current - pull
     } else {
         target
     }
@@ -3792,7 +4101,7 @@ extern "C" fn collect_ship(game: &mut Game) {
 #[cfg(not(target_arch = "mos"))]
 extern "C" fn fly_ship(game: &mut Game) {
     if game.respawn_ticks != 0 {
-        game.respawn_ticks -= 1;
+        game.respawn_ticks -= game.beat() as u8;
         if game.respawn_ticks == 0 {
             game.reset_ship();
         }
@@ -3957,6 +4266,9 @@ mod balance_tests;
 
 #[cfg(test)]
 mod boost_tests;
+
+#[cfg(all(test, feature = "host-tools"))]
+mod rate_tests;
 
 #[cfg(test)]
 mod coop_tests;

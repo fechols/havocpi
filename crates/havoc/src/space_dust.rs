@@ -22,6 +22,18 @@ impl SpaceDustFrame {
     #[inline(never)]
     #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels_aux")]
     pub fn prepare(&mut self, stage: u8, mode: Mode, ticks: u16) -> Option<&Self> {
+        self.build(stage, mode, ticks, 0)
+    }
+
+    /// `prepare` between two beats: `fine` twelfths of a beat beyond `ticks`,
+    /// so the dust moves on every tick of a game that ticks faster than 50 Hz.
+    #[cfg(not(target_arch = "mos"))]
+    pub fn prepare_fine(&mut self, stage: u8, mode: Mode, ticks: u16, fine: u8) -> Option<&Self> {
+        self.build(stage, mode, ticks, fine)
+    }
+
+    #[inline(always)]
+    fn build(&mut self, stage: u8, mode: Mode, ticks: u16, fine: u8) -> Option<&Self> {
         if !(12..18).contains(&stage)
             || !matches!(
                 mode,
@@ -43,7 +55,13 @@ impl SpaceDustFrame {
             ray ^= ray << 1;
             // A quadratic radius accelerates outward without growing the dot.
             // Maximum product 255² fits u16; all rays exit before wrapping.
-            let radius = ((phase as u16 * phase as u16) >> 9) as u8;
+            let radius = if fine == 0 {
+                ((phase as u16 * phase as u16) >> 9) as u8
+            } else {
+                // The same curve in twelfths: phase² / 512 at whole beats.
+                let p = phase as u32 * 12 + fine as u32;
+                (p * p / (144 << 9)) as u8
+            };
             // Quarter, half and three-quarter slopes in eight octants give
             // 24 outward headings without tables or another multiplication.
             let minor = if ray & 8 == 0 { radius >> 2 } else { radius >> 1 };

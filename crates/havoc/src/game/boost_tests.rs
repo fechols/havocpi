@@ -174,7 +174,7 @@ fn boosted_relative_motion_keeps_enemy_age_and_effect_lifetimes_in_real_ticks() 
     let mut expected = game.actors[0];
     expected.age += 1;
     expected.pos.z -= 8;
-    unsafe { enemies::enemy_lowlands(&mut expected, &game.player, 0); }
+    unsafe { enemies::enemy_lowlands(&mut expected, &game.player, 0, rate::Rate::WHOLE); }
     let before = game.actors[0].pos.z;
     game.update_actors(&bank);
     assert_eq!(game.actors[0].pos, expected.pos);

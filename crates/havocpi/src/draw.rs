@@ -125,7 +125,8 @@ impl Painter {
 
         // The world, below the top band (the GUI's): dust first, so every triangle hides it.
         self.window(shift, render::BAND_HEIGHT as i32);
-        if let Some(dust) = self.dust.prepare(status.section, status.mode, game.travel_ticks()) {
+        let (travel, fine) = game.travel_time();
+        if let Some(dust) = self.dust.prepare_fine(status.section, status.mode, travel, fine) {
             for &(x, y) in dust.positions() {
                 if (y as u32) < HEIGHT {
                     self.gsp.fill_rect_color(Rect::new(x as i32, y as i32, 1, 1), space_dust::COLOR);
@@ -285,7 +286,8 @@ mod tests {
             let mut reference = vec![0u8; 32_000];
             let mut dust = SpaceDustFrame::EMPTY;
             let status = game.hud();
-            let ambient = dust.prepare(status.section, status.mode, game.travel_ticks());
+            let (travel, fine) = game.travel_time();
+            let ambient = dust.prepare_fine(status.section, status.mode, travel, fine);
             for band in 1..25u8 {
                 let mut pixels = [0u8; render::BAND_PIXELS];
                 painter.renderer.render_band_with_ambient(band, &mut pixels, ambient);

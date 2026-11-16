@@ -1,5 +1,6 @@
 //! Level-local enemy code. Native builds load exactly one entry at the shared
 //! enemy tail address; the host selects the same implementation explicitly.
+use super::rate::Rate;
 use super::Actor;
 use crate::{math::sin8, Vec3};
 
@@ -14,13 +15,31 @@ pub(super) mod authored;
 #[inline(always)]
 #[cfg(test)]
 pub(super) fn step(level: u8, actor: &mut Actor, player: &Vec3, slot: u8) -> u8 {
+    step_at(level, actor, player, slot, Rate::WHOLE)
+}
+
+#[inline(always)]
+#[cfg(test)]
+pub(super) fn step_at(level: u8, actor: &mut Actor, player: &Vec3, slot: u8, rate: Rate) -> u8 {
     unsafe {
         match level {
-            0 => enemy_lowlands(actor, player, slot),
-            1 => enemy_canyon(actor, player, slot),
-            2 => enemy_fortress(actor, player, slot),
-            _ => enemy_carrier(actor, player, slot),
+            0 => enemy_lowlands(actor, player, slot, rate),
+            1 => enemy_canyon(actor, player, slot, rate),
+            2 => enemy_fortress(actor, player, slot, rate),
+            _ => enemy_carrier(actor, player, slot, rate),
         }
+    }
+}
+
+/// A position authored as a function of the age: this beat's value on its
+/// way to the next beat's.
+#[inline(always)]
+fn path(rate: Rate, age: u16, at: impl Fn(u16) -> i16) -> i16 {
+    let now = at(age);
+    if rate.phase() == 0 {
+        now
+    } else {
+        rate.blend(now, at(age.wrapping_add(1)))
     }
 }
 
@@ -46,9 +65,9 @@ fn movement_wave(phase: u8, divisor: u8) -> i16 {
 // One resident copy serves the lowland, carrier and flagship overlays. Fixed
 // relative bounds avoid a dynamic clamp's bounds-order check on the target.
 #[inline(never)]
-fn pursue_lane_x(actor: &mut Actor, target: i16) {
+fn pursue_lane_x(actor: &mut Actor, target: i16, rate: Rate) {
     let target = (target - actor.origin_x).clamp(-32, 32) + actor.origin_x;
-    actor.pos.x += (target - actor.pos.x).clamp(-2, 2);
+    actor.pos.x += rate.step((target - actor.pos.x).clamp(-2, 2));
 }
 
 macro_rules! wave {
@@ -70,19 +89,20 @@ pub(super) unsafe extern "C" fn enemy_lowlands(
     actor: *mut Actor,
     player: *const Vec3,
     slot: u8,
+    rate: Rate,
 ) -> u8 {
     let a = &mut *actor;
     let player = &*player;
-    a.pos.z -= if a.kind == 2 { 12 } else { 8 };
+    a.pos.z -= rate.step(if a.kind == 2 { 12 } else { 8 });
     if a.kind == 1 {
-        a.pos.x = lowland_wave((a.age as u8).wrapping_mul(2), 4) + a.origin_x;
-        a.pos.y = lowland_wave((a.age as u8).wrapping_mul(4), 8) + a.origin_y;
+        a.pos.x = path(rate, a.age, |age| lowland_wave((age as u8).wrapping_mul(2), 4)) + a.origin_x;
+        a.pos.y = path(rate, a.age, |age| lowland_wave((age as u8).wrapping_mul(4), 8)) + a.origin_y;
     } else if a.kind == 2 && a.pos.z > 300 {
         // Weave the aim point inside the authored lane, retaining bounded
         // steering and its actual position when it commits to the approach.
         let offset = lowland_wave((a.age as u8).wrapping_mul(2), 8);
-        pursue_lane_x(a, player.x + offset);
-        a.pos.y += (player.y - a.pos.y).clamp(-1, 1);
+        pursue_lane_x(a, player.x + offset, rate);
+        a.pos.y += rate.step((player.y - a.pos.y).clamp(-1, 1));
     }
     // Preserve the teaching level's staggered, predictable firing rhythm.
     firing(a, u8::from((a.age + 17 * slot as u16) % 65 == 0))
@@ -94,20 +114,21 @@ pub(super) unsafe extern "C" fn enemy_canyon(
     actor: *mut Actor,
     _player: *const Vec3,
     _slot: u8,
+    rate: Rate,
 ) -> u8 {
     let a = &mut *actor;
-    a.pos.z -= if a.kind == 1 { 10 } else { 8 };
+    a.pos.z -= rate.step(if a.kind == 1 { 10 } else { 8 });
     let phase = a.age as u8 & 127;
     let fire = match a.kind {
         1 => {
-            let travel = (a.age.min(110) * 2) as i16;
+            let travel = path(rate, a.age, |age| (age.min(110) * 2) as i16);
             a.pos.x = a.origin_x + if a.origin_x < 0 { travel } else { -travel };
-            a.pos.y = canyon_wave((a.age as u8).wrapping_mul(2), 8) + a.origin_y;
+            a.pos.y = path(rate, a.age, |age| canyon_wave((age as u8).wrapping_mul(2), 8)) + a.origin_y;
             u8::from(phase == 64)
         }
         2 => {
-            a.pos.x = canyon_wave((a.age as u8).wrapping_mul(4), 8) + a.origin_x;
-            a.pos.y = canyon_wave((a.age as u8).wrapping_mul(2).wrapping_add(64), 4) + a.origin_y;
+            a.pos.x = path(rate, a.age, |age| canyon_wave((age as u8).wrapping_mul(4), 8)) + a.origin_x;
+            a.pos.y = path(rate, a.age, |age| canyon_wave((age as u8).wrapping_mul(2).wrapping_add(64), 4)) + a.origin_y;
             u8::from(a.age & 63 == 0)
         }
         _ => u8::from(phase == 64 || phase == 72),
@@ -121,33 +142,33 @@ pub(super) unsafe extern "C" fn enemy_fortress(
     actor: *mut Actor,
     _player: *const Vec3,
     _slot: u8,
+    rate: Rate,
 ) -> u8 {
     let a = &mut *actor;
     let fire = match a.kind {
         1 => {
-            a.pos.z -= 6;
-            a.pos.x = fortress_wave(a.age as u8, 8) + a.origin_x;
-            a.pos.y = fortress_wave((a.age as u8).wrapping_add(64), 16) + a.origin_y;
+            a.pos.z -= rate.step(6);
+            a.pos.x = path(rate, a.age, |age| fortress_wave(age as u8, 8)) + a.origin_x;
+            a.pos.y = path(rate, a.age, |age| fortress_wave((age as u8).wrapping_add(64), 16)) + a.origin_y;
             u8::from(a.age & 63 == 0)
         }
         2 => {
             // Return to the authored lane before the stationary firing hold.
             if a.age >= 48 && a.age <= 112 {
-                let age = a.age as u8;
-                let travel = if age <= 80 { age - 48 } else { 112 - age } as i16 * 2;
+                // The feint is over at age 112, where the blend ends too.
+                let travel = path(rate, a.age, |age| {
+                    let age = age.clamp(48, 112) as i16;
+                    (if age <= 80 { age - 48 } else { 112 - age }) * 2
+                });
                 a.pos.x = a.origin_x + if a.origin_x < 0 { travel } else { -travel };
             }
-            a.pos.z -= if a.age <= 112 {
-                8
-            } else if a.age <= 152 {
-                0
-            } else {
-                14
-            };
+            // Advance, hold to fire, then rush: the speed changes on its beat.
+            let speed = |age: u16| if age <= 112 { 8 } else if age <= 152 { 0 } else { 14 };
+            a.pos.z -= rate.split(speed(a.age), speed(a.age + 1));
             u8::from(a.age == 120 || a.age == 128)
         }
         _ => {
-            a.pos.z -= 8;
+            a.pos.z -= rate.step(8);
             if a.age & 127 == 64 {
                 2
             } else {
@@ -164,25 +185,26 @@ pub(super) unsafe extern "C" fn enemy_carrier(
     actor: *mut Actor,
     player: *const Vec3,
     _slot: u8,
+    rate: Rate,
 ) -> u8 {
     let a = &mut *actor;
     let player = &*player;
     let fire = if a.kind == 1 {
-        a.pos.z -= 8;
-        a.pos.x = carrier_wave((a.age as u8).wrapping_mul(2), 8) + a.origin_x;
-        a.pos.y = carrier_wave((a.age as u8).wrapping_mul(2).wrapping_add(64), 16) + a.origin_y;
+        a.pos.z -= rate.step(8);
+        a.pos.x = path(rate, a.age, |age| carrier_wave((age as u8).wrapping_mul(2), 8)) + a.origin_x;
+        a.pos.y = path(rate, a.age, |age| carrier_wave((age as u8).wrapping_mul(2).wrapping_add(64), 16)) + a.origin_y;
         let phase = a.age as u8 & 127;
         u8::from(phase == 64 || phase == 72)
     } else if a.kind == 3 {
-        a.pos.z -= 8;
+        a.pos.z -= rate.step(8);
         let phase = a.age as u8 & 127;
         u8::from(phase == 64 || phase == 72)
     } else {
-        a.pos.z -= 14;
+        a.pos.z -= rate.step(14);
         if a.pos.z > 500 {
             let offset = carrier_wave((a.age as u8).wrapping_mul(4), 16);
-            pursue_lane_x(a, player.x + offset);
-            a.pos.y += (player.y - a.pos.y).clamp(-2, 2);
+            pursue_lane_x(a, player.x + offset, rate);
+            a.pos.y += rate.step((player.y - a.pos.y).clamp(-2, 2));
         }
         0
     };
@@ -218,8 +240,8 @@ macro_rules! encounter {
             let bank = &*bank.cast::<crate::assets::AssetBank<'_>>();
             #[inline(never)]
             #[cfg_attr(target_arch = "mos", link_section = $body)]
-            unsafe extern "C" fn motion(actor: *mut Actor, player: *const Vec3, slot: u8) -> u8 {
-                $enemy(actor, player, slot)
+            unsafe extern "C" fn motion(actor: *mut Actor, player: *const Vec3, slot: u8, rate: Rate) -> u8 {
+                $enemy(actor, player, slot, rate)
             }
             #[inline(never)]
             #[cfg_attr(target_arch = "mos", link_section = $body)]

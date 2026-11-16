@@ -164,6 +164,7 @@ mod terrain_visibility {
             &mut plain,
             segment,
             game.scenery_ticks(),
+            0,
             game.segment_index(),
             None,
             game.scenery_camera_y(),

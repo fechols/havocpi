@@ -7,6 +7,7 @@
 //! brief counter-bank while braking) and pitches with the commanded climb. The native body is
 //! `fast_flight_step` (target-c64/asm/flight.S); `step_reference` is the
 //! host's bit-exact reference and the kernel harness's oracle.
+use super::rate::{Rate, BEAT};
 use crate::Vec3;
 
 /// Target speed for a held stick, Q8 units per tick (3.0; havoc2 160 u/s).
@@ -58,7 +59,13 @@ impl Flight {
 /// active; `push` is the barrel roll's direction while it spins (else 0).
 /// Updates `player.x/y` and `flight`.
 #[inline(always)]
-pub fn step(player: &mut Vec3, flight: &mut Flight, bits: u8, push: i8) {
+pub fn step(player: &mut Vec3, flight: &mut Flight, bits: u8, push: i8, rate: Rate) {
+    #[cfg(not(target_arch = "mos"))]
+    if rate.inc != BEAT {
+        return step_fraction(player, flight, bits, push, rate);
+    }
+    #[cfg(target_arch = "mos")]
+    let _ = rate;
     #[cfg(target_arch = "mos")]
     unsafe {
         extern "C" {
@@ -161,6 +168,70 @@ pub fn step_reference(player: &mut Vec3, flight: &mut Flight, bits: u8, push: i8
     flight.pitch = flight
         .pitch
         .wrapping_add(delta(pitch_target.wrapping_sub(flight.pitch), 2));
+}
+
+/// The share of an error a lag closes in one 120 Hz tick, in 65536ths: the
+/// per-second response of the per-beat shifts above. Velocity closes 3/16 a
+/// beat (1 - (13/16)^(5/12) a tick), attitude 1/4 a beat, and the wall lets
+/// the ship close 1/8 of the gap a beat, which bounds its per-beat velocity
+/// at 12/5 of (1 - (7/8)^(5/12)) of the gap.
+#[cfg(not(target_arch = "mos"))]
+const VELOCITY_SHARE: u32 = 5431;
+#[cfg(not(target_arch = "mos"))]
+const ATTITUDE_SHARE: u32 = 7404;
+#[cfg(not(target_arch = "mos"))]
+const WALL_SHARE: i32 = 8513;
+
+/// `delta` for a tick shorter than a beat: `share` of the error, and at least
+/// one unit while any remains.
+#[cfg(not(target_arch = "mos"))]
+fn close(error: i16, share: u32) -> i16 {
+    let magnitude = ((error.unsigned_abs() as u32 * share) >> 16) as i16;
+    let magnitude = if magnitude == 0 && error != 0 { 1 } else { magnitude };
+    if error < 0 { -magnitude } else { magnitude }
+}
+
+/// `axis` for a tick shorter than a beat. The velocity stays in Q8 units per
+/// beat (the targets and limits are the same numbers); the position takes the
+/// tick's share of it.
+#[cfg(not(target_arch = "mos"))]
+fn axis_fraction(position: &mut i16, frac: &mut u8, velocity: &mut i16, target: i16, edge: i16, rate: Rate) -> i16 {
+    let before = *velocity;
+    let lagged = before.wrapping_add(close(target.wrapping_sub(before), VELOCITY_SHARE));
+    let q = ((*position as u16) << 8 | *frac as u16) as i16;
+    let limit = |gap: i16| ((gap as i32 * WALL_SHARE + 65_535) >> 16) as i16;
+    let v = if q >= 0 { lagged.min(limit(edge.wrapping_sub(q))) } else { lagged.max(-limit(edge.wrapping_add(q))) };
+    let q = q.wrapping_add(rate.step(v));
+    *position = q >> 8;
+    *frac = q as u8;
+    *velocity = v;
+    v.wrapping_sub(before)
+}
+
+/// One tick shorter than a beat (the 120 Hz game): the same flight model as
+/// `step_reference` with its lags restated per tick. It cannot be bit-equal
+/// to the 50 Hz model, whose lags truncate per beat; it has the same speeds,
+/// limits and time constants, and settles exactly on the same targets.
+#[cfg(not(target_arch = "mos"))]
+pub fn step_fraction(player: &mut Vec3, flight: &mut Flight, bits: u8, push: i8, rate: Rate) {
+    use super::{BOOST, DOWN, LEFT, RIGHT, UP};
+    let dx = (bits & RIGHT != 0) as i16 - (bits & LEFT != 0) as i16;
+    let dy = (bits & UP != 0) as i16 - (bits & DOWN != 0) as i16;
+    let boosting = bits & BOOST != 0;
+    let target_x = dx * if boosting { V_BOOST_X } else { V_MAX_X } + push as i16 * V_PUSH;
+    let target_y = dy * if boosting { V_BOOST_Y } else { V_MAX_Y };
+    let dvx = axis_fraction(&mut player.x, &mut flight.frac[0], &mut flight.vel[0], target_x, EDGE_X, rate);
+    axis_fraction(&mut player.y, &mut flight.frac[1], &mut flight.vel[1], target_y, EDGE_Y, rate);
+    // The lateral acceleration per beat: this tick's change over its length.
+    let accel = if (-1..=1).contains(&dvx) {
+        0
+    } else {
+        (-(dvx as i32) * BEAT as i32 / rate.inc as i32).clamp(-(BANK_ACCEL as i32), BANK_ACCEL as i32) as i16
+    };
+    let bank_target = (accel - dx * BANK_STICK) << 8;
+    flight.bank = flight.bank.wrapping_add(close(bank_target.wrapping_sub(flight.bank), ATTITUDE_SHARE));
+    let pitch_target = -((dy * V_MAX_Y) << 2);
+    flight.pitch = flight.pitch.wrapping_add(close(pitch_target.wrapping_sub(flight.pitch), ATTITUDE_SHARE));
 }
 
 #[cfg(test)]

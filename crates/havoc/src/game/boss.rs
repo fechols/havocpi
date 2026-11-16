@@ -90,15 +90,19 @@ impl Game {
     #[inline(never)]
     #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     pub(super) fn advance_boss_split(&mut self) {
-        let remaining = i16::from(self.boss_split_ticks);
+        // Twelfths of a beat left and covered by this tick: the remaining
+        // distance is shared evenly, and the last tick lands on the target.
+        let rate = self.rate();
+        let left = i32::from(self.boss_split_ticks) * i32::from(super::rate::BEAT) - i32::from(rate.pre);
+        let now = i32::from(rate.inc).min(left);
         for i in 0..self.boss_count() {
             let target = Self::split_destination(self.boss_phase, i);
             let pos = &mut self.bosses[i].pos;
-            pos.x += (target.x - pos.x) / remaining;
-            pos.y += (target.y - pos.y) / remaining;
-            pos.z += (target.z - pos.z) / remaining;
+            pos.x += (i32::from(target.x - pos.x) * now / left) as i16;
+            pos.y += (i32::from(target.y - pos.y) * now / left) as i16;
+            pos.z += (i32::from(target.z - pos.z) * now / left) as i16;
         }
-        self.boss_split_ticks -= 1;
+        self.boss_split_ticks -= rate.beat() as u8;
     }
 
     #[inline(never)]

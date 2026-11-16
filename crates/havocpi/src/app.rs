@@ -1,17 +1,17 @@
-//! The windowed game: SDL3 for the window, the Vulkan surface and input; a 120 Hz platform clock that
-//! samples the controllers; the game's own fixed 20 ms simulation step fed from those samples, as the
-//! C64's main loop feeds it; a card frame whenever the picture changed; a present every host vsync.
+//! The windowed game: SDL3 for the window, the Vulkan surface and input; a fixed 120 Hz simulation on
+//! the wall clock, each tick fed the controllers as they stand; a card frame whenever the picture
+//! changed; a present every host vsync.
 //!
-//! The game logic still steps at the C64's 50 Hz here: the effects engine ticks on the audio clock
-//! (`havoc_audio::Mixer`), and the bomb's shake on a 20 ms clock of its own that a pause does not stop.
-use std::collections::VecDeque;
+//! The game counts its authored timings in the C64's 20 ms beats whatever its tick rate
+//! (`havoc::game::rate`). Two things keep the C64's own 50 Hz clocks: the effects engine, on the audio
+//! clock (`havoc_audio::Mixer`), and the bomb's shake, on a 20 ms clock here that a pause does not stop.
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use havoc::assets::{AssetBank, MODEL_SIZE, SEGMENT_COUNT, SEGMENT_SIZE, Segment};
 use havoc::digital::{Track, track_for_scene};
-use havoc::game::{DeviceSample, FIRE, Game, Mode, PresentationEvent};
+use havoc::game::{FIRE, Game, Mode, PresentationEvent};
 use havoc::host;
 use havoc::presentation::BombEffect;
 use havoc::transition::TransitionAudio;
@@ -25,13 +25,13 @@ use crate::audio::Audio;
 use crate::draw::{self, Painter};
 use crate::input::Inputs;
 
-/// The platform clock: the controllers are sampled this often.
-const PLATFORM_HZ: u64 = 120;
-/// The game's simulation step and the bomb effect's tick, in milliseconds.
-const STEP_MS: u64 = 20;
-/// Steps the simulation runs behind the clock before time is dropped (a stall costs game time, not a
-/// burst of catch-up).
-const MAX_CATCH_UP_STEPS: u64 = 8;
+/// The simulation's ticks a second: the controllers are sampled and the game stepped this often.
+const SIM_HZ: u64 = 120;
+/// The bomb effect's tick, in milliseconds (the C64's 50 Hz timer).
+const FX_STEP_MS: u64 = 20;
+/// How far the simulation runs behind the clock before time is dropped (a stall costs game time, not
+/// a burst of catch-up), in milliseconds.
+const MAX_CATCH_UP_MS: u64 = 160;
 /// The blink clock of the captions and readouts: the C64 counted its drawn frames, about nine a second.
 const BLINK_MS: u64 = 110;
 /// How long the splash screen stays up (fire skips it).
@@ -132,6 +132,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         Some(stage) => Game::preview_at(stage, 0),
         None => Game::new(),
     };
+    game.set_tick_hz(SIM_HZ as u32);
     let mut bomb = BombEffect::new();
     let mut transition = TransitionAudio::new();
 
@@ -139,8 +140,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     // The splash screen, until its time is up or fire is pressed; the game's clock starts after it.
     let mut splash = options.stage.is_none();
     let mut clock = Instant::now();
-    let (mut platform_ticks, mut sim_ms, mut fx_ms) = (0u64, 0u64, 0u64);
-    let mut queue: VecDeque<DeviceSample> = VecDeque::new();
+    let (mut sim_ticks, mut fx_ms) = (0u64, 0u64);
     let (mut paused, mut was_paused, mut show_fps) = (false, false, false);
     let mut drawn: Option<draw::Options> = None;
     let mut dirty = true;
@@ -202,38 +202,30 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             if toggle_pause && (paused || matches!(game.mode(), Mode::Playing | Mode::Transition)) {
                 (paused, dirty) = (!paused, true);
             }
-            // The controllers, on the platform clock.
-            let target_ticks = now_ms * PLATFORM_HZ / 1000;
-            platform_ticks = platform_ticks.max(target_ticks.saturating_sub(MAX_CATCH_UP_STEPS));
-            while platform_ticks < target_ticks {
-                platform_ticks += 1;
-                queue.push_back(inputs.sample(&pump.keyboard_state(), (platform_ticks * 1000 / PLATFORM_HZ) as u16));
-            }
-            // The simulation: fixed 20 ms steps, each fed the samples up to its own time.
+            // The simulation: fixed ticks on the wall clock, each fed the controllers as they stand. A
+            // tick's time on the game's millisecond clock is its own, not the frame's.
+            let target_ticks = now_ms * SIM_HZ / 1000;
+            sim_ticks = sim_ticks.max(target_ticks.saturating_sub(MAX_CATCH_UP_MS * SIM_HZ / 1000));
             if paused || was_paused {
-                // Held buttons and their clock stay in step without queuing gestures, and neither the
-                // samples nor the missed steps replay when play resumes.
-                queue.clear();
-                sim_ms = now_ms;
+                // Held buttons and their clock stay in step without queuing gestures, and the missed
+                // ticks do not replay when play resumes.
+                inputs.sample(&pump.keyboard_state(), now_ms as u16);
+                sim_ticks = target_ticks;
                 game.sample_paused_devices(&inputs.held(), now_ms as u16);
                 was_paused = paused;
             }
-            if now_ms > sim_ms + MAX_CATCH_UP_STEPS * STEP_MS {
-                sim_ms = now_ms - MAX_CATCH_UP_STEPS * STEP_MS;
-            }
-            while !paused && now_ms - sim_ms >= STEP_MS {
-                sim_ms += STEP_MS;
-                while queue.front().is_some_and(|s| (sim_ms as u16).wrapping_sub(s.ms) < 0x8000) {
-                    game.sample_devices(&queue.pop_front().expect("a sample is at the front"));
-                }
+            while sim_ticks < target_ticks {
+                sim_ticks += 1;
+                let sample = inputs.sample(&pump.keyboard_state(), (sim_ticks * 1000 / SIM_HZ) as u16);
+                game.sample_devices(&sample);
                 let stage = game.segment_index() as usize;
                 game.tick(&Segment::new(&segments[stage]).expect("validated at start"), &AssetBank::new(&models[stage]).expect("validated at start"));
                 dirty = true;
             }
             // The bomb's shake and flash: the C64's 50 Hz timer, pause or not.
-            fx_ms = fx_ms.max(now_ms.saturating_sub(MAX_CATCH_UP_STEPS * STEP_MS));
-            while now_ms - fx_ms >= STEP_MS {
-                fx_ms += STEP_MS;
+            fx_ms = fx_ms.max(now_ms.saturating_sub(MAX_CATCH_UP_MS));
+            while now_ms - fx_ms >= FX_STEP_MS {
+                fx_ms += FX_STEP_MS;
                 bomb.tick();
             }
             // The latest effect request after catch-up, so a bomb cannot expire before it is shown.

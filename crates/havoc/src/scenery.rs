@@ -348,12 +348,17 @@ fn emit_side(
 /// Gameplay samples every terrain edge from its absolute world row, including
 /// incoming land ahead of a bridge and the terrain left behind its far end.
 /// Backdrop faces carry STATIC_SKY; the projector applies the sky parallax.
+/// `fraction` is twelfths of a rail unit beyond `scene_ticks` (and beyond
+/// the crossing's elapsed units), so the scenery scrolls on every tick of a
+/// game that ticks faster than the rail counts; always 0 at 50 Hz.
 #[inline(always)]
 #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
+#[allow(clippy::too_many_arguments)]
 pub fn emit(
     sink: &mut SceneSink<'_>,
     segment: &Segment<'_>,
     scene_ticks: u16,
+    fraction: u8,
     section: u8,
     transition: Option<(u8, u16)>,
     camera_y: i16,
@@ -361,6 +366,7 @@ pub fn emit(
 ) {
     let context = Decoration {
         scene_ticks,
+        fraction,
         elapsed: transition.map_or(400, |(_, tick)| tick),
         camera_y,
         stage: section,
@@ -395,6 +401,7 @@ fn stage_origin(section: u8, legacy: bool) -> u16 {
 fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: i16) {
     let Decoration {
         scene_ticks: local,
+        fraction: _,
         elapsed,
         camera_y,
         stage: section,
@@ -407,7 +414,7 @@ fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: i16) {
     let camera_y = camera_y + drop;
     let transition = elapsed < 400 && info.next_theme < crate::assets::FIRST_ORBITAL_THEME;
     let row = scene_ticks >> 6;
-    let offset = ((scene_ticks & 63) * 8) as i16;
+    let offset = ((scene_ticks & 63) * 8) as i16 + context.fine(8);
     let mut first = row_at(row, stage_start, &info, legacy);
     for band in 0..4i16 {
         let world_row = row + band as u16;
@@ -783,12 +790,23 @@ pub(crate) fn backdrop_face(section: u8, face: u8) -> ([Vec3; 3], u8) {
 #[repr(C)]
 pub struct Decoration {
     scene_ticks: u16,
+    /// Twelfths of a rail unit travelled beyond `scene_ticks` and `elapsed`.
+    fraction: u8,
     elapsed: u16,
     camera_y: i16,
     stage: u8,
     info: StageInfo,
     ground_color: u8,
     legacy: bool,
+}
+
+impl Decoration {
+    /// The distance covered since the last whole rail unit by something
+    /// moving `per_unit` a unit.
+    #[inline(always)]
+    fn fine(&self, per_unit: i16) -> i16 {
+        self.fraction as i16 * per_unit / 12
+    }
 }
 
 #[inline(never)]
@@ -908,8 +926,8 @@ fn wildlife(sink: &mut SceneSink<'_>, context: &Decoration) {
     } = *context;
     // This crossing is fixed in the world: the camera closes eight units/tick.
     // It enters and leaves beyond the viewport, so no visible actor pops at a cut.
-    let z = 3000 - elapsed as i16 * 8;
-    let x = -3200 + elapsed as i16 * 16;
+    let z = 3000 - elapsed as i16 * 8 - context.fine(8);
+    let x = -3200 + elapsed as i16 * 16 + context.fine(16);
     if z > 180 {
         let row = row_at(
             (stage_origin(stage, false) + scene_ticks + (z as u16 / 8)) >> 6,
@@ -1306,6 +1324,7 @@ mod tests {
     fn context(stage: u8, elapsed: u16, camera_y: i16) -> Decoration {
         Decoration {
             scene_ticks: 3750 + elapsed,
+            fraction: 0,
             elapsed,
             camera_y,
             stage,
@@ -1377,6 +1396,7 @@ mod tests {
             &mut result,
             &segment,
             3750 + elapsed,
+            0,
             stage,
             crossing.then_some((stage, elapsed)),
             camera,
@@ -1662,6 +1682,7 @@ mod tests {
             &mut result,
             &segment,
             ticks - section as u16 * 4150,
+            0,
             section,
             transition,
             camera,
@@ -2091,6 +2112,7 @@ mod tests {
         let mut result = Capture::default();
         let context = Decoration {
             scene_ticks: local,
+            fraction: 0,
             elapsed: elapsed.unwrap_or(400),
             camera_y: camera,
             stage: section,
@@ -2442,6 +2464,7 @@ mod tests {
         let mut land = Capture::default();
         let context = Decoration {
             scene_ticks: 3999,
+            fraction: 0,
             elapsed: 249,
             camera_y: 24,
             stage: 11,

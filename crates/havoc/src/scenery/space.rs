@@ -92,7 +92,8 @@ fn drop(context: &Decoration) -> i16 {
     if context.elapsed >= 399 {
         0
     } else {
-        context.elapsed.min(400 - context.elapsed) as i16 * 32
+        // Sinking for the first half of the crossing, rising for the second.
+        context.elapsed.min(400 - context.elapsed) as i16 * 32 + if context.elapsed < 200 { context.fine(32) } else { -context.fine(32) }
     }
 }
 
@@ -369,9 +370,9 @@ fn rock(sink: &mut SceneSink<'_>, center: Vec3, kind: usize, color: u8) {
 
 #[inline(never)]
 #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.space_shared")]
-fn asteroid_debris(sink: &mut SceneSink<'_>, ticks: u16, drop: i16) {
+fn asteroid_debris(sink: &mut SceneSink<'_>, ticks: u16, fine: i16, drop: i16) {
     for i in 0..2u16 {
-        let z = 2000 - ((ticks.wrapping_add(i * 128) & 255) * 8) as i16;
+        let z = 2000 - ((ticks.wrapping_add(i * 128) & 255) * 8) as i16 - fine;
         rock(
             sink,
             Vec3 {
@@ -403,7 +404,7 @@ pub fn scenic_ascent(sink: &mut SceneSink<'_>, context: &Decoration) {
         // Level out at orbital height: the curved planet enters from the left
         // and recedes below the ship, reaching the next scene's exact position.
         planet(sink, -2300 - arrival, 650 + remaining as i16 * 4);
-        asteroid_debris(sink, tick.wrapping_sub(400), arrival + context.camera_y);
+        asteroid_debris(sink, tick.wrapping_sub(400), context.fine(8), arrival + context.camera_y);
     }
     // Thin cloud wisps rush downward while passing through the upper atmosphere.
     if (70..180).contains(&tick) {
@@ -436,7 +437,7 @@ pub fn scenic_asteroid(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context);
     planet(sink, -2300, 650 - travel);
-    asteroid_debris(sink, clock(context), travel + context.camera_y);
+    asteroid_debris(sink, clock(context), context.fine(8), travel + context.camera_y);
 }
 
 #[inline(never)]
@@ -448,7 +449,7 @@ pub fn scenic_moon(sink: &mut SceneSink<'_>, context: &Decoration) {
     body(sink, 1500, 250 - travel, &MOON);
     let ticks = clock(context);
     for i in 0..3u16 {
-        let z = 2150 - ((ticks.wrapping_add(i * 85) & 255) * 8) as i16;
+        let z = 2150 - ((ticks.wrapping_add(i * 85) & 255) * 8) as i16 - context.fine(8);
         rock(
             sink,
             Vec3 {
@@ -554,7 +555,7 @@ pub fn scenic_graveyard(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context) + context.camera_y;
     let ticks = clock(context);
-    let phase = ((ticks & 127) * 8) as i16;
+    let phase = ((ticks & 127) * 8) as i16 + context.fine(8);
     for i in 0..3u16 {
         let z = 52 + i as i16 * 1024 - phase;
         if z + 770 >= crate::render::NEAR {
@@ -586,7 +587,7 @@ pub fn scenic_shipyard(sink: &mut SceneSink<'_>, context: &Decoration) {
     let travel = drop(context) + context.camera_y;
     let ticks = clock(context);
     for i in 0..3u16 {
-        let z = 2150 - ((ticks.wrapping_add(i * 85) & 255) * 8) as i16;
+        let z = 2150 - ((ticks.wrapping_add(i * 85) & 255) * 8) as i16 - context.fine(8);
         if sink.shadow_enabled() {
             sink.shadow_caster(crate::shadow::Caster {
                 center: Vec3 {
@@ -691,7 +692,7 @@ pub fn scenic_carrier(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context) + context.camera_y;
     let ticks = clock(context);
-    let offset = ((ticks & 63) * 8) as i16;
+    let offset = ((ticks & 63) * 8) as i16 + context.fine(8);
     for i in 0..4i16 {
         let z = 40 + i * 512 - offset;
         deck(
@@ -758,7 +759,7 @@ pub fn scenic_carrier(sink: &mut SceneSink<'_>, context: &Decoration) {
     // Keep an additional near row until its entire hull passes the camera.
     // Alternating sides follow the world row when the 128-tick window advances.
     // Keep their inward hull tips clear of the Dreadnought's +/-332 nacelles.
-    let phase = ((ticks & 127) * 8) as i16;
+    let phase = ((ticks & 127) * 8) as i16 + context.fine(8);
     for i in 0..3u16 {
         let z = 52 + i as i16 * 1024 - phase;
         if z + 770 >= crate::render::NEAR {
