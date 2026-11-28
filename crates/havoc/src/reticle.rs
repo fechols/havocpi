@@ -1,6 +1,7 @@
 //! Immutable high-resolution aiming dot, borrowed by sprite zero below the HUD.
 
-pub const DISTANCE: i16 = 512;
+/// How far ahead along the laser path the aiming dot sits.
+pub const DISTANCE: f32 = 512.0;
 pub const COLOR: u8 = 1;
 
 /// One native 320x200 pixel at sprite-local (12,10), with transparent padding.

@@ -47,19 +47,19 @@ fn detail_faces(bank: &AssetBank<'_>, detail: &str) -> Vec<u8> {
             match detail {
                 "canopy" => points
                     .iter()
-                    .all(|p| p.x.abs() <= 6 && p.y >= -10 && p.z <= -30),
+                    .all(|p| p.x.abs() <= 6.0 && p.y >= -10.0 && p.z <= -30.0),
                 "left nozzle" | "right nozzle" => {
-                    let side = if detail == "left nozzle" { -1 } else { 1 };
+                    let side = if detail == "left nozzle" { -1.0 } else { 1.0 };
                     points.iter().all(|p| {
-                        (6..=16).contains(&(p.x * side)) && (-31..=-21).contains(&p.y) && p.z <= -27
+                        (6.0..=16.0).contains(&(p.x * side)) && (-31.0..=-21.0).contains(&p.y) && p.z <= -27.0
                     })
                 }
                 "left exhaust" | "right exhaust" => {
-                    let side = if detail == "left exhaust" { -1 } else { 1 };
+                    let side = if detail == "left exhaust" { -1.0 } else { 1.0 };
                     points
                         .iter()
-                        .all(|p| (6..=16).contains(&(p.x * side)) && p.y <= -31)
-                        && points.iter().any(|p| p.y < -35)
+                        .all(|p| (6.0..=16.0).contains(&(p.x * side)) && p.y <= -31.0)
+                        && points.iter().any(|p| p.y < -35.0)
                 }
                 _ => panic!("unknown medal detail"),
             }
@@ -108,15 +108,15 @@ fn all_banks_include_a_closed_thick_coin_and_protruding_player_relief_within_bud
             let (indices, color) = bank.face(MEDAL, face);
             assert!(matches!(color, 7 | 8 | 9));
             let [a, b, c] = indices.map(|index| bank.vertex(MEDAL, index));
-            let ab = [b.x - a.x, b.y - a.y, b.z - a.z].map(i32::from);
-            let ac = [c.x - a.x, c.y - a.y, c.z - a.z].map(i32::from);
+            let ab = [b.x - a.x, b.y - a.y, b.z - a.z];
+            let ac = [c.x - a.x, c.y - a.y, c.z - a.z];
             assert_ne!(
                 [
                     ab[1] * ac[2] - ab[2] * ac[1],
                     ab[2] * ac[0] - ab[0] * ac[2],
                     ab[0] * ac[1] - ab[1] * ac[0]
                 ],
-                [0; 3]
+                [0.0; 3]
             );
         }
         closed_faces(&bank, 0..70);
@@ -132,16 +132,17 @@ fn all_banks_include_a_closed_thick_coin_and_protruding_player_relief_within_bud
         for index in 0..12 {
             assert_eq!(
                 bank.vertex(MEDAL, index + 24).z - bank.vertex(MEDAL, index).z,
-                18
+                18.0
             );
-            assert_eq!(bank.vertex(MEDAL, index + 12).z, -14);
+            assert_eq!(bank.vertex(MEDAL, index + 12).z, -14.0);
         }
         for (index, player_index) in [0, 2, 6, 7, 5, 1].into_iter().enumerate() {
             let base = bank.vertex(MEDAL, 37 + index as u8);
             let source = bank.vertex(PLAYER, player_index);
             assert_eq!(
                 (base.x, base.y, base.z),
-                (source.x * 44 / 36, (source.z - 4) * 44 / 36, -14)
+                // The baker divides in integers, truncating toward zero.
+                ((source.x * 44.0 / 36.0).trunc(), ((source.z - 4.0) * 44.0 / 36.0).trunc(), -14.0)
             );
         }
         for (index, player_index) in [0, 1, 2, 3, 5, 6, 7].into_iter().enumerate() {
@@ -149,17 +150,17 @@ fn all_banks_include_a_closed_thick_coin_and_protruding_player_relief_within_bud
             let source = bank.vertex(PLAYER, player_index);
             assert_eq!(
                 (top.x, top.y, top.z),
-                (source.x, source.z - 4, -26 - source.y / 2)
+                (source.x, source.z - 4.0, -26.0 - (source.y / 2.0).trunc())
             );
         }
         assert_eq!(
             bank.vertex(MEDAL, 46).z,
-            -32,
+            -32.0,
             "cockpit remains raised above the wings"
         );
         assert_eq!(
             bank.vertex(MEDAL, 49).z,
-            -30,
+            -30.0,
             "aft fin retains shallower raised detail"
         );
     }
@@ -214,10 +215,10 @@ fn ship_relief_has_one_attached_footprint_and_an_unbroken_outward_upper_hull() {
             ]
         );
         let [a, b, c] = indices.map(|index| bank.vertex(MEDAL, index));
-        let normal_z = i32::from(b.x - a.x) * i32::from(c.y - a.y)
-            - i32::from(b.y - a.y) * i32::from(c.x - a.x);
+        let normal_z = (b.x - a.x) * (c.y - a.y)
+            - (b.y - a.y) * (c.x - a.x);
         assert!(
-            normal_z < 0,
+            normal_z < 0.0,
             "upper hull must face the camera for backface culling"
         );
     }
@@ -230,15 +231,15 @@ fn every_palette_color_fades_monotonically_to_black_at_two_seconds() {
         r * 299 + g * 587 + b * 114
     };
     for color in 0..16 {
-        assert_eq!(victory::fade_color(color, 0), color);
+        assert_eq!(victory::fade_color(color, 0.0), color);
         let mut previous = luminance(color);
-        for tick in 1..=victory::FADE_TICKS {
+        for tick in (1..=victory::FADE_TICKS as u16).map(f32::from) {
             let actual = luminance(victory::fade_color(color, tick));
             assert!(actual <= previous, "color {color} brightened at {tick}");
             previous = actual;
         }
         assert_eq!(victory::fade_color(color, victory::FADE_TICKS), 0);
-        assert_eq!(victory::fade_color(color, u16::MAX), 0);
+        assert_eq!(victory::fade_color(color, f32::MAX), 0);
     }
 }
 
@@ -246,9 +247,9 @@ fn every_palette_color_fades_monotonically_to_black_at_two_seconds() {
 fn entire_reveal_and_idle_sway_keep_all_vertices_well_clear_of_near_plane() {
     let bytes = baked_assets::model_bank(3);
     let bank = AssetBank::new(&bytes).unwrap();
-    for (tick, animation) in (0..=victory::REVEAL_TICKS)
-        .map(|tick| (tick, tick))
-        .chain((0..1024).map(|animation| (victory::REVEAL_TICKS, animation)))
+    for (tick, animation) in (0..=victory::REVEAL_TICKS as u16)
+        .map(|tick| (f32::from(tick), f32::from(tick)))
+        .chain((0..1024u16).map(|animation| (victory::REVEAL_TICKS, f32::from(animation))))
     {
         let mut capture = Capture::default();
         victory::emit(&mut capture, &bank, tick, animation);
@@ -257,7 +258,7 @@ fn entire_reveal_and_idle_sway_keep_all_vertices_well_clear_of_near_plane() {
             for point in capture.0.iter().skip(70).flat_map(|(points, _, _)| points) {
                 let (_, y) = havoc::projection::project(*point);
                 assert!(
-                    (28..177).contains(&y),
+                    (28.0..177.0).contains(&y),
                     "raised ship overlaps captions at idle phase {animation}"
                 );
             }
@@ -266,7 +267,7 @@ fn entire_reveal_and_idle_sway_keep_all_vertices_well_clear_of_near_plane() {
         renderer.begin(0);
         for (points, color, flags) in capture.0 {
             assert!(
-                points.iter().all(|p| p.z >= 64),
+                points.iter().all(|p| p.z >= 64.0),
                 "unsafe depth at {tick}/{animation}: {points:?}"
             );
             assert_eq!(flags, 0, "solid medal uses backface culling");
@@ -276,7 +277,7 @@ fn entire_reveal_and_idle_sway_keep_all_vertices_well_clear_of_near_plane() {
         assert!(
             renderer.triangle_count > 0 && renderer.triangle_count <= bank.face_count(MEDAL) as u16
         );
-        if tick == victory::REVEAL_TICKS && animation % 4 == 0 {
+        if tick == victory::REVEAL_TICKS && animation % 4.0 == 0.0 {
             renderer.finish();
             let mut band = [0; BAND_PIXELS];
             for (row, indices) in [
@@ -300,23 +301,23 @@ fn entire_reveal_and_idle_sway_keep_all_vertices_well_clear_of_near_plane() {
 fn reveal_grows_to_crop_all_four_screen_edges_and_retains_visible_ship_relief() {
     let bytes = baked_assets::model_bank(3);
     let bank = AssetBank::new(&bytes).unwrap();
-    let mut previous_width = 0;
-    for ticks in [0, 100, 200, 300, 400] {
+    let mut previous_width = 0.0;
+    for ticks in [0.0, 100.0, 200.0, 300.0, 400.0] {
         let mut capture = Capture::default();
-        victory::emit(&mut capture, &bank, ticks, 0);
+        victory::emit(&mut capture, &bank, ticks, 0.0);
         let xs: Vec<_> = capture
             .0
             .iter()
             .flat_map(|(points, _, _)| points)
             .map(|p| havoc::projection::project(*p).0)
             .collect();
-        let width = xs.iter().max().unwrap() - xs.iter().min().unwrap();
+        let width = xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min);
         assert!(width > previous_width, "medal failed to zoom at {ticks}");
         previous_width = width;
     }
     let mut renderer = Renderer::new();
     renderer.begin(0);
-    victory::emit(&mut renderer, &bank, 400, 0);
+    victory::emit(&mut renderer, &bank, 400.0, 0.0);
     renderer.finish();
     let mut pixels = Vec::new();
     for band in 0..25 {
@@ -351,7 +352,7 @@ fn reveal_grows_to_crop_all_four_screen_edges_and_retains_visible_ship_relief() 
 fn bronze_cockpit_twin_engine_mouths_and_gold_exhaust_remain_visible_during_idle() {
     let bytes = baked_assets::model_bank(havoc::assets::SEGMENT_COUNT - 1);
     let bank = AssetBank::new(&bytes).unwrap();
-    for animation in (0..1024).step_by(32) {
+    for animation in (0..1024u16).step_by(32).map(f32::from) {
         let mut capture = Capture::default();
         victory::emit(&mut capture, &bank, victory::REVEAL_TICKS, animation);
         let complete = medal_pixels(&capture, &[]);
@@ -385,7 +386,7 @@ fn full_final_stage_reveal_keeps_world_player_and_complete_medal_within_command_
     let bank = AssetBank::new(&bytes).unwrap();
     let segment_bytes = baked_assets::segment_bank(stage);
     let segment = Segment::new(&segment_bytes).unwrap();
-    for tick in 0..=victory::REVEAL_TICKS {
+    for tick in (0..=victory::REVEAL_TICKS as u16).map(f32::from) {
         let game = Game::preview_victory(tick);
         let mut complete = Capture::default();
         let mut medal = Capture::default();

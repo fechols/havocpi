@@ -1,6 +1,6 @@
 //! Allocation-free, flat-shaded triangle renderer for the VIC-II multicolor bitmap.
 //!
-//! Camera coordinates are integer world units, +X right, +Y up, +Z forward.
+//! Camera coordinates are world units, +X right, +Y up, +Z forward.
 //! A face whose normal points toward the camera is front-facing. Bit 7 in a
 //! band pixel marks HUD ink that must take precedence during cell quantization.
 //! Bit 6 remembers coverage by terrain-protected geometry (the player and
@@ -29,13 +29,11 @@ pub const BAND_HEIGHT: usize = 8;
 pub const BAND_PIXELS: usize = WIDTH * BAND_HEIGHT;
 pub const TRIANGLE_CAPACITY: usize = 256;
 pub const SCENERY_CAPACITY: usize = 96;
-const SCENERY_OFFSET: usize = 2176;
 /// The clipping plane sits almost on the lens: a vertex is on-screen only when
 /// |x| < z and |y| < 0.75 z, so geometry can be cut visibly only inside the
 /// tiny z < NEAR pyramid. Passing ships leave the screen edges before they are
-/// clipped, and every actor, terrain and scenery coordinate still projects
-/// inside the +/-8191 clamp at this depth.
-pub const NEAR: i16 = 8;
+/// clipped.
+pub const NEAR: f32 = 8.0;
 pub const HUD_INK: u8 = 0x80;
 pub(crate) const TERRAIN_CLEAR_INK: u8 = 0x40;
 /// Staging-only: a sky layer with doubled XYZ also needs doubled camera drift.
@@ -49,48 +47,39 @@ pub struct Checkpoint {
     pub dropped: u16,
 }
 
-#[derive(Clone, Copy)]
-#[repr(C)]
+#[derive(Clone, Copy, Debug)]
 struct Triangle {
-    x: [i16; 3],
-    y: [i16; 3],
-    depth: i16,
+    x: [f32; 3],
+    y: [f32; 3],
+    depth: f32,
     color: u8,
     reserved: u8,
 }
 
-/// Camera-space records occupy the unused command tail during SCENERY.
+/// Camera-space scenery, staged before projection.
 #[derive(Clone, Copy)]
-#[repr(C)]
 struct SceneryTriangle {
     points: [Vec3; 3],
     color: u8,
     flags: u8,
 }
-const _: () = {
-    assert!(core::mem::size_of::<Triangle>() == 16);
-    assert!(core::mem::size_of::<SceneryTriangle>() == 20);
-    assert!(SCENERY_OFFSET + SCENERY_CAPACITY * 20 == 4096);
-    // Once a record has been copied out, even two clipped output commands
-    // cannot catch the following unread record in the shared allocation.
-    assert!(SCENERY_CAPACITY * (32 - 20) <= SCENERY_OFFSET);
-};
+impl SceneryTriangle {
+    const EMPTY: Self = Self { points: [Vec3::ZERO; 3], color: 0, flags: 0 };
+}
 
 /// The sky parallax: a slight camera pan toward the ship moves the far
 /// backdrop (STATIC_SKY faces) opposite to its movement, nearer clouds more
-/// than the horizon by perspective. Authored coordinates and the bounded
-/// offsets cannot overflow. The host reference; `fast_replay_scenery` drifts
-/// the staged records in place on the target.
+/// than the horizon by perspective.
 #[inline(always)]
-pub(crate) fn drift_sky(points: &mut [Vec3; 3], flags: u8, parallax_x: i16, parallax_y: i16) {
+pub(crate) fn drift_sky(points: &mut [Vec3; 3], flags: u8, parallax_x: f32, parallax_y: f32) {
     if flags & crate::game::STATIC_SKY != 0 {
-        let scale = if flags & DOUBLE_SKY_DEPTH != 0 { 2 } else { 1 };
+        let scale = if flags & DOUBLE_SKY_DEPTH != 0 { 2.0 } else { 1.0 };
         drift_points(points, parallax_x * scale, parallax_y * scale);
     }
 }
 
 #[inline(never)]
-fn drift_points(points: &mut [Vec3; 3], parallax_x: i16, parallax_y: i16) {
+fn drift_points(points: &mut [Vec3; 3], parallax_x: f32, parallax_y: f32) {
     for point in points {
         point.x -= parallax_x;
         point.y -= parallax_y;
@@ -125,32 +114,20 @@ impl GeometrySink for SceneryStage<'_> {
             self.renderer.dropped = self.renderer.dropped.saturating_add(1);
             return;
         }
-        let record = SceneryTriangle {
+        self.renderer.scenery[self.count as usize] = SceneryTriangle {
             points: [a, b, c],
             color,
             flags,
         };
-        // Derive provenance from the whole command allocation. Integer-only
-        // records admit every bit pattern; no reference to retyped storage is
-        // created, and the stage's exclusive borrow ends before projection.
-        unsafe {
-            self.renderer
-                .triangles
-                .as_mut_ptr()
-                .cast::<u8>()
-                .add(SCENERY_OFFSET + self.count as usize * 20)
-                .cast::<SceneryTriangle>()
-                .write_unaligned(record);
-        }
         self.count += 1;
     }
 }
 
 impl Triangle {
     const EMPTY: Self = Self {
-        x: [0; 3],
-        y: [0; 3],
-        depth: 0,
+        x: [0.0; 3],
+        y: [0.0; 3],
+        depth: 0.0,
         color: 0,
         reserved: 0,
     };
@@ -168,28 +145,24 @@ pub enum Coverage {
     Terrain,
 }
 
-/// One projected, sorted triangle for a display-list renderer: whole-pixel
-/// corners in the 160x200 picture (they may lie far outside it), a palette
-/// index and the coverage rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One projected, sorted triangle for a display-list renderer: corners in
+/// pixels of the picture (they may lie far outside it), a palette index and
+/// the coverage rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Command {
-    pub points: [(i16, i16); 3],
+    pub points: [(f32, f32); 3],
     pub color: u8,
     pub coverage: Coverage,
 }
 
-/// Commands occupy exactly 4 KiB; metadata needs a further six bytes.
-#[repr(C)]
 pub struct Renderer {
     pub triangle_count: u16,
     pub dropped: u16,
     clear_color: u8,
     padding: u8,
     triangles: [Triangle; TRIANGLE_CAPACITY],
+    scenery: [SceneryTriangle; SCENERY_CAPACITY],
 }
-
-const _: [(); 6] = [(); core::mem::offset_of!(Renderer, triangles)];
-const _: [(); 4102] = [(); core::mem::size_of::<Renderer>()];
 
 impl Default for Renderer {
     fn default() -> Self {
@@ -226,6 +199,7 @@ impl Renderer {
             clear_color: 0,
             padding: 0,
             triangles: [Triangle::EMPTY; TRIANGLE_CAPACITY],
+            scenery: [SceneryTriangle::EMPTY; SCENERY_CAPACITY],
         }
     }
 
@@ -264,14 +238,14 @@ impl Renderer {
     /// The victory overlay darkens the completed battlefield before adding
     /// its medal. Commands and the clear color are each mapped exactly once.
     #[inline(never)]
-    pub fn fade_scene(&mut self, ticks: u16) {
+    pub fn fade_scene(&mut self, ticks: f32) {
         self.clear_color = crate::victory::fade_color(self.clear_color, ticks);
         for triangle in &mut self.triangles[..self.triangle_count as usize] {
             triangle.color = crate::victory::fade_color(triangle.color, ticks);
         }
     }
 
-    /// Borrow the command tail for unprojected scenery after begin().
+    /// Stage unprojected scenery after begin().
     #[inline(always)]
     pub fn scenery_stage(&mut self) -> SceneryStage<'_> {
         assert_eq!(self.triangle_count, 0, "stage scenery before projection");
@@ -313,15 +287,14 @@ impl Renderer {
         sort::depth_sort(&mut self.triangles[..base_count as usize]);
     }
 
-    /// Consume staged records before foreground can reuse their command bytes.
-    /// Backdrop records (STATIC_SKY) receive the sky parallax here, so staging
+    /// Project the staged records before any foreground. Backdrop records (STATIC_SKY) receive the sky parallax here, so staging
     /// stays free of per-frame camera state.
     #[inline(never)]
-    pub fn project_scenery(&mut self, count: u8, parallax_x: i16, parallax_y: i16) -> u16 {
+    pub fn project_scenery(&mut self, count: u8, parallax_x: f32, parallax_y: f32) -> u16 {
         assert!(count as usize <= SCENERY_CAPACITY);
         assert_eq!(self.triangle_count, 0, "project scenery before foreground");
         for index in 0..count {
-            let mut record = self.scenery_record(index);
+            let mut record = self.scenery[index as usize];
             drift_sky(&mut record.points, record.flags, parallax_x, parallax_y);
             self.triangle(
                 record.points[0],
@@ -334,66 +307,18 @@ impl Renderer {
         self.triangle_count
     }
 
-    /// Copy one staged record out before triangle() may reuse its bytes.
-    /// After k inputs the output is at most 32*k bytes and the next input
-    /// begins at 2176 + 20*k; the compile-time bound proves non-overlap.
-    #[inline(always)]
-    fn scenery_record(&self, index: u8) -> SceneryTriangle {
-        unsafe {
-            self.triangles
-                .as_ptr()
-                .cast::<u8>()
-                .add(SCENERY_OFFSET + index as usize * 20)
-                .cast::<SceneryTriangle>()
-                .read_unaligned()
-        }
-    }
-
-    /// Restore foreground-first authoring order before the stable depth sort.
-    /// The host rotates the commands; the target only records the two
-    /// segment boundaries, which the sort kernel scans in logical order
-    /// (foreground, then scenery, then anything added later).
+    /// Restore foreground-first authoring order before the stable depth sort:
+    /// the commands are rotated so the foreground comes first.
     #[inline(never)]
     pub fn scenery_last(&mut self, prefix: u16) {
         assert!(prefix <= self.triangle_count && self.triangle_count as usize <= TRIANGLE_CAPACITY);
         if prefix == 0 || prefix == self.triangle_count {
             return;
         }
-        {
-            self.reverse_commands(0, prefix);
-            self.reverse_commands(prefix, self.triangle_count);
-            self.reverse_commands(0, self.triangle_count);
-        }
+        self.triangles[..self.triangle_count as usize].rotate_left(prefix as usize);
     }
 
-    #[inline(never)]
-    fn reverse_commands(&mut self, mut first: u16, mut end: u16) {
-        while first < end {
-            end -= 1;
-            if first == end {
-                break;
-            }
-            // Whole-record assignment still lowers to a general memmove on
-            // LLVM-MOS. Scalar volatile byte swaps keep the operation bounded,
-            // prohibit that transformation and need only two temporary bytes.
-            // Both distinct command indices are within the initialized array;
-            // integer-only records remain valid throughout the exchange.
-            unsafe {
-                let commands = self.triangles.as_mut_ptr();
-                let left = commands.add(first as usize).cast::<u8>();
-                let right = commands.add(end as usize).cast::<u8>();
-                for byte in 0..16 {
-                    let a = left.add(byte).read_volatile();
-                    let b = right.add(byte).read_volatile();
-                    left.add(byte).write_volatile(b);
-                    right.add(byte).write_volatile(a);
-                }
-            }
-            first += 1;
-        }
-    }
-
-    /// Stable far-to-near radix sort: ties retain their authored ordering.
+    /// Stable far-to-near sort: ties retain their authored ordering.
     #[inline(never)]
     pub fn finish(&mut self) {
         assert_eq!(self.padding, 0, "begin a new frame before geometry");
@@ -452,7 +377,6 @@ impl Renderer {
     fn band_spans(&self, band: u8, mut paint: impl FnMut(usize, usize, usize, u8)) {
         for triangle in &self.triangles[..self.triangle_count as usize] {
             let (mut head, tail) = prepare_triangle(triangle);
-            seek_row(&mut head, &tail, band * 8);
             raster_rows(&mut head, &tail, band * 8, &mut paint);
         }
     }
@@ -534,15 +458,13 @@ impl Renderer {
         for triangle in triangles {
             if triangle.reserved & crate::TERRAIN_CLEAR_GEOMETRY != 0 {
                 let (mut head, tail) = prepare_triangle(triangle);
-                seek_row(&mut head, &tail, band * 8);
-                raster_rows(&mut head, &tail, band * 8, |row, first, end, _| {
+                    raster_rows(&mut head, &tail, band * 8, |row, first, end, _| {
                     spans.cover_span(row, first, end, canvas);
                 });
             }
         }
         for triangle in triangles.iter().rev() {
             let (mut head, tail) = prepare_triangle(triangle);
-            seek_row(&mut head, &tail, band * 8);
             raster_rows(&mut head, &tail, band * 8, |row, first, end, flags| {
                 spans.geometry_span(row, first, end, flags, canvas);
             });
@@ -568,20 +490,14 @@ impl Renderer {
 
 
 
-    /// Host captures use the same prepared-edge predicate without consuming
-    /// commands; native rendering performs this during its existing preparation.
-    /// Whether one of the player's own triangles covers the pixel (x, y), in a picture of any size (the
-    /// probe below is the C64's, for its 160 x 200).
-    pub fn player_covers(&self, x: i16, y: i16) -> bool {
-        // The pixel's centre, in half pixels.
-        let (px, py) = (2 * x as i32 + 1, 2 * y as i32 + 1);
+    /// Whether one of the player's own triangles covers the point (x, y) of
+    /// the picture, in pixels (a pixel's centre is at +0.5), in a picture of
+    /// any size.
+    pub fn player_covers(&self, px: f32, py: f32) -> bool {
         self.triangles[..self.triangle_count as usize].iter().filter(|t| t.reserved & crate::PLAYER_GEOMETRY != 0).any(|t| {
-            let edge = |a: usize, b: usize| {
-                let (ax, ay, bx, by) = (2 * t.x[a] as i32, 2 * t.y[a] as i32, 2 * t.x[b] as i32, 2 * t.y[b] as i32);
-                (bx - ax) as i64 * (py - ay) as i64 - (by - ay) as i64 * (px - ax) as i64
-            };
+            let edge = |a: usize, b: usize| (t.x[b] - t.x[a]) * (py - t.y[a]) - (t.y[b] - t.y[a]) * (px - t.x[a]);
             let (e0, e1, e2) = (edge(0, 1), edge(1, 2), edge(2, 0));
-            (e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)
+            (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0)
         })
     }
 
@@ -596,7 +512,7 @@ impl Renderer {
     }
 
     /// Project, cull and record one triangle whose corners all lie at or
-    /// behind the near plane: the host reference of `fast_emit_triangle`.
+    /// behind the near plane.
     #[inline(always)]
     fn emit_unclipped(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         self.project_triangle(a, b, c, color, flags);
@@ -610,17 +526,15 @@ impl Renderer {
         let (cx, cy) = project(c);
         triangle.x = [ax, bx, cx];
         triangle.y = [ay, by, cy];
-        let area = (triangle.x[1] as i32 - triangle.x[0] as i32)
-            * (triangle.y[2] as i32 - triangle.y[0] as i32)
-            - (triangle.y[1] as i32 - triangle.y[0] as i32)
-                * (triangle.x[2] as i32 - triangle.x[0] as i32);
-        if area <= 0 {
+        let area = (triangle.x[1] - triangle.x[0]) * (triangle.y[2] - triangle.y[0])
+            - (triangle.y[1] - triangle.y[0]) * (triangle.x[2] - triangle.x[0]);
+        if area <= 0.0 {
             return;
         }
         let (width, height) = crate::projection::picture_size();
-        if triangle.x.iter().all(|&x| x <= 0)
+        if triangle.x.iter().all(|&x| x <= 0.0)
             || triangle.x.iter().all(|&x| x >= width)
-            || triangle.y.iter().all(|&y| y <= 0)
+            || triangle.y.iter().all(|&y| y <= 0.0)
             || triangle.y.iter().all(|&y| y >= height)
         {
             return;
@@ -629,8 +543,7 @@ impl Renderer {
             self.dropped = self.dropped.saturating_add(1);
             return;
         }
-        // Clipping leaves positive i16 depths, so their average fits in i16.
-        triangle.depth = crate::math::div_u32_u16(a.z as u32 + b.z as u32 + c.z as u32, 3) as i16;
+        triangle.depth = (a.z + b.z + c.z) / 3.0;
         triangle.color = color & 15;
         triangle.reserved = flags
             & (crate::game::STATIC_SKY | crate::TERRAIN_CLEAR_GEOMETRY | crate::EXTERIOR_TERRAIN | crate::PLAYER_GEOMETRY);
@@ -660,8 +573,8 @@ impl GeometrySink for Renderer {
 }
 
 impl Renderer {
-    /// The host reference of the sink: near-plane classification, Sutherland–
-    /// Hodgman clipping against z = NEAR and projection of the pieces.
+    /// Near-plane classification, Sutherland–Hodgman clipping against
+    /// z = NEAR and projection of the pieces.
     fn triangle_reference(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         if a.z >= NEAR && b.z >= NEAR && c.z >= NEAR {
             self.emit_unclipped(a, b, c, color, flags);
@@ -672,7 +585,7 @@ impl Renderer {
         }
         // A triangle clipped against a single plane produces at most four points.
         let input = [a, b, c];
-        let mut polygon = [Vec3 { x: 0, y: 0, z: 0 }; 4];
+        let mut polygon = [Vec3::ZERO; 4];
         let mut len = 0;
         let mut previous = c;
         for current in input {
@@ -698,32 +611,35 @@ impl Renderer {
 
 #[inline(never)]
 fn near_intersection(a: Vec3, b: Vec3) -> Vec3 {
-    // Both owners of a shared edge must round the same intersection, even
+    // Both owners of a shared edge must compute the same intersection, even
     // when their winding traverses that edge in opposite directions.
     let (a, b) = if a.z < b.z { (a, b) } else { (b, a) };
-    // Q15 interpolation keeps full-range i16 input products within signed i32.
-    let t = crate::math::div_i32((NEAR as i32 - a.z as i32) << 15, b.z as i32 - a.z as i32);
-    Vec3 {
-        x: (a.x as i32 + (((b.x as i32 - a.x as i32) * t) >> 15)) as i16,
-        y: (a.y as i32 + (((b.y as i32 - a.y as i32) * t) >> 15)) as i16,
-        z: NEAR,
-    }
+    let t = (NEAR - a.z) / (b.z - a.z);
+    Vec3::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, NEAR)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
+/// A triangle's long edge and upper short edge: each edge's x at the centre of
+/// pixel row 0 and its change per row, in pixels. Row r's x is `x + step * r`,
+/// computed from the edge's own corners alone, so every path through the
+/// raster (and every triangle sharing the edge) gets exactly the same x.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct RasterHead {
-    long_x: i32,
-    long_step: i32,
-    short_x: i32,
-    short_step: i32,
+    long_x: f32,
+    long_step: f32,
+    short_x: f32,
+    short_step: f32,
+}
+impl RasterHead {
+    const EMPTY: Self = Self { long_x: 0.0, long_step: 0.0, short_x: 0.0, short_step: 0.0 };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
+/// The rest of a prepared triangle: its lower short edge (as `RasterHead`'s)
+/// and the rows where it starts, turns and ends (the first rows whose centres
+/// lie inside).
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct RasterTail {
-    lower_x: i32,
-    lower_step: i32,
+    lower_x: f32,
+    lower_step: f32,
     top: u8,
     middle: u8,
     bottom: u8,
@@ -731,29 +647,21 @@ struct RasterTail {
 }
 impl RasterTail {
     const EMPTY: Self = Self {
-        lower_x: 0,
-        lower_step: 0,
+        lower_x: 0.0,
+        lower_step: 0.0,
         top: 0,
         middle: 0,
         bottom: 0,
         color_flags: 0,
     };
 }
-const _: [(); 16] = [(); core::mem::size_of::<RasterHead>()];
-const _: [(); 12] = [(); core::mem::size_of::<RasterTail>()];
-const _: [(); 8] = [(); core::mem::offset_of!(RasterTail, top)];
-const _: [(); 11] = [(); core::mem::offset_of!(RasterTail, color_flags)];
 
-/// Native storage is phase-owned: the depth sort's order table at $7600 maps
-/// sorted positions to the commands left in emission order at $D000, heads
-/// occupy $EF20-$FF1F, tails $E000-$EBFF, and ordered band masks $EC00-$EF1F.
-/// With `span-buffer`, commands retire after all preparation and $D000-$D9FF
-/// becomes the band compositor. Front-to-back additionally borrows eight row
-/// heads at $77AC-$77B3 until packing. Host heads reuse commands, so host spans
-/// have separate storage. Both paths retain persistent Q16 edge precision.
+/// A sequential raster pass over the sorted commands: every edge is prepared
+/// once and advanced band by band.
 pub struct RasterPass<'a> {
     renderer: &'a mut Renderer,
     next_band: u8,
+    heads: [RasterHead; TRIANGLE_CAPACITY],
     tails: [RasterTail; TRIANGLE_CAPACITY],
     masks: [[u8; 32]; 25],
     #[cfg(feature = "span-buffer")]
@@ -765,6 +673,7 @@ impl<'a> RasterPass<'a> {
         Self {
             renderer,
             next_band: 0,
+            heads: [RasterHead::EMPTY; TRIANGLE_CAPACITY],
             tails: [RasterTail::EMPTY; TRIANGLE_CAPACITY],
             masks: [[0; 32]; 25],
             #[cfg(feature = "span-buffer")]
@@ -783,7 +692,7 @@ impl<'a> RasterPass<'a> {
                         probe.triangle(&head, &tail);
                     }
                 }
-                self.write_head(index, head);
+                self.heads[index] = head;
                 self.tails[index] = tail;
             }
             if tail.top < tail.bottom {
@@ -804,24 +713,6 @@ impl<'a> RasterPass<'a> {
         {
             &mut self.masks
         }
-    }
-    /// The persistent head of sorted position `index`: a fixed array on the
-    /// target, the (sorted) command's own bytes on the host.
-    #[inline(always)]
-    fn head_ptr(&mut self, index: usize) -> *mut RasterHead {
-        {
-            self.renderer
-                .triangles
-                .as_mut_ptr()
-                .wrapping_add(index)
-                .cast()
-        }
-    }
-    #[inline(always)]
-    fn write_head(&mut self, index: usize, head: RasterHead) {
-        // Triangle storage can be only 2-byte aligned on the host. No typed
-        // RasterHead reference is formed; native fixed storage is aligned.
-        unsafe { self.head_ptr(index).write_unaligned(head) };
     }
     /// Produce the next band. Hidden scene bands leave pixels untouched while
     /// advancing every active edge; an opaque HUD panel must replace the band.
@@ -864,7 +755,7 @@ impl<'a> RasterPass<'a> {
                 while mask != 0 {
                     if mask & 1 != 0 {
                         let index = byte * 8 + bit;
-                        let mut head = unsafe { self.head_ptr(index).read_unaligned() };
+                        let mut head = self.heads[index];
                         let tail = self.tails[index];
                         let mut paint = |row, first, end, flags| {
                             if paint_scene {
@@ -882,7 +773,7 @@ impl<'a> RasterPass<'a> {
                             }
                         };
                         raster_rows(&mut head, &tail, band * 8, &mut paint);
-                        self.write_head(index, head);
+                        self.heads[index] = head;
                     }
                     mask >>= 1;
                     bit += 1;
@@ -911,7 +802,7 @@ impl<'a> RasterPass<'a> {
                         if mask & (1 << bit) != 0
                             && self.tails[index].color_flags & crate::TERRAIN_CLEAR_GEOMETRY != 0
                         {
-                            let mut head = unsafe { self.head_ptr(index).read_unaligned() };
+                            let mut head = self.heads[index];
                             let tail = self.tails[index];
                             raster_rows(&mut head, &tail, band * 8, |row, first, end, _| {
                                 spans.cover_span(row, first, end, pixels);
@@ -927,7 +818,7 @@ impl<'a> RasterPass<'a> {
                 for bit in (0..8).rev() {
                     if mask & (1 << bit) != 0 {
                         let index = byte * 8 + bit;
-                        let mut head = unsafe { self.head_ptr(index).read_unaligned() };
+                        let mut head = self.heads[index];
                         let tail = self.tails[index];
                         let mut paint = |row, first, end, flags| {
                             if let Some(spans) = &mut spans {
@@ -935,7 +826,7 @@ impl<'a> RasterPass<'a> {
                             }
                         };
                         raster_rows(&mut head, &tail, band * 8, &mut paint);
-                        self.write_head(index, head);
+                        self.heads[index] = head;
                     }
                 }
             }
@@ -948,32 +839,25 @@ impl<'a> RasterPass<'a> {
     }
 }
 
-// Canonical initialization is per edge, never per band or per owning triangle.
-// Projected coordinates are within +/-8191. dx*65536 and dx*t*2 fit i32;
-// the visible-center fraction t is below 32768 and its numerator below 2^28.
-#[inline(never)]
-fn prepare_edge(ax: i16, ay: i16, bx: i16, by: i16) -> (i32, i32) {
-    if ay == by || by <= 0 || ay >= 200 {
-        return (0, 0);
+/// The first pixel row (or column) whose centre lies at or after `y`.
+#[inline(always)]
+fn row_of(y: f32) -> f32 {
+    (y - 0.5).ceil()
+}
+
+/// An edge from `a` to `b` (`ay <= by`): x at the centre of pixel row 0 and
+/// the change of x per row.
+#[inline(always)]
+fn prepare_edge(ax: f32, ay: f32, bx: f32, by: f32) -> (f32, f32) {
+    if ay == by {
+        return (0.0, 0.0);
     }
-    let dx = bx as i32 - ax as i32;
-    let dy = by as i32 - ay as i32;
-    let start = ay.max(0) as i32;
-    let numerator = ((start - ay as i32) * 2 + 1) << 14;
-    let t = crate::math::div_u32_u16(numerator as u32, dy as u16) as i32;
-    (
-        (ax as i32 * 65536) + dx * t * 2,
-        crate::math::div_i32(dx * 65536, dy),
-    )
+    let step = (bx - ax) / (by - ay);
+    (ax + (0.5 - ay) * step, step)
 }
 
 fn prepare_triangle(triangle: &Triangle) -> (RasterHead, RasterTail) {
-    let mut head = RasterHead {
-        long_x: 0,
-        long_step: 0,
-        short_x: 0,
-        short_step: 0,
-    };
+    let mut head = RasterHead::EMPTY;
     let mut tail = RasterTail::EMPTY;
     prepare_triangle_into(triangle, &mut head, &mut tail);
     (head, tail)
@@ -982,8 +866,7 @@ fn prepare_triangle(triangle: &Triangle) -> (RasterHead, RasterTail) {
 #[inline(never)]
 fn prepare_triangle_into(triangle: &Triangle, head: &mut RasterHead, tail: &mut RasterTail) {
     {
-        // Keep the independent host reference explicit: sort each endpoint
-        // pair and retain parity before preparing three canonical edges.
+        // Sort the corners by row, keeping the parity of the exchanges.
         let mut a = Point2 {
             x: triangle.x[0],
             y: triangle.y[0],
@@ -1003,9 +886,10 @@ fn prepare_triangle_into(triangle: &Triangle, head: &mut RasterHead, tail: &mut 
         let Point2 { x: ax, y: ay } = a;
         let Point2 { x: bx, y: by } = b;
         let Point2 { x: cx, y: cy } = c;
-        tail.top = ay.clamp(0, 200) as u8;
-        tail.middle = by.clamp(0, 200) as u8;
-        tail.bottom = cy.clamp(0, 200) as u8;
+        let row = |y: f32| row_of(y).clamp(0.0, HEIGHT as f32) as u8;
+        tail.top = row(ay);
+        tail.middle = row(by);
+        tail.bottom = row(cy);
         tail.color_flags = triangle.color
             | orientation
             | (triangle.reserved & (crate::TERRAIN_CLEAR_GEOMETRY | crate::EXTERIOR_TERRAIN));
@@ -1016,8 +900,8 @@ fn prepare_triangle_into(triangle: &Triangle, head: &mut RasterHead, tail: &mut 
 }
 
 struct Point2 {
-    x: i16,
-    y: i16,
+    x: f32,
+    y: f32,
 }
 
 #[inline(never)]
@@ -1035,17 +919,6 @@ fn sort_pair(a: &mut Point2, b: &mut Point2) -> u8 {
     }
 }
 
-fn seek_row(head: &mut RasterHead, tail: &RasterTail, row: u8) {
-    let row = row.max(tail.top).min(tail.bottom);
-    head.long_x += head.long_step * (row - tail.top) as i32;
-    if row >= tail.middle {
-        head.short_x = tail.lower_x + tail.lower_step * (row - tail.middle) as i32;
-        head.short_step = tail.lower_step;
-    } else {
-        head.short_x += head.short_step * (row - tail.top) as i32;
-    }
-}
-
 /// Walk a triangle's rows within one band, reporting every nonempty span as
 /// (band row, first, end, color_flags) in top-to-bottom order.
 fn raster_rows(
@@ -1055,22 +928,29 @@ fn raster_rows(
     mut paint: impl FnMut(usize, usize, usize, u8),
 ) {
     for y in tail.top.max(band_y)..tail.bottom.min(band_y + 8) {
-        if y == tail.middle {
-            head.short_x = tail.lower_x;
-            head.short_step = tail.lower_step;
-        }
-        let (left, right) = if tail.color_flags & 16 != 0 {
-            (head.long_x, head.short_x)
-        } else {
-            (head.short_x, head.long_x)
-        };
-        let first = ((left + 32767) >> 16).clamp(0, WIDTH as i32) as usize;
-        let end = ((right + 32767) >> 16).clamp(0, WIDTH as i32) as usize;
+        let (left, right) = row_span(head, tail, y);
+        let first = row_of(left).clamp(0.0, WIDTH as f32) as usize;
+        let end = row_of(right).clamp(0.0, WIDTH as f32) as usize;
         if first < end {
             paint((y - band_y) as usize, first, end, tail.color_flags);
         }
-        head.long_x += head.long_step;
-        head.short_x += head.short_step;
+    }
+}
+
+/// The left and right edges' x at the centre of row `y` (within the triangle).
+#[inline(always)]
+fn row_span(head: &RasterHead, tail: &RasterTail, y: u8) -> (f32, f32) {
+    let row = y as f32;
+    let long = head.long_x + head.long_step * row;
+    let short = if y < tail.middle {
+        head.short_x + head.short_step * row
+    } else {
+        tail.lower_x + tail.lower_step * row
+    };
+    if tail.color_flags & 16 != 0 {
+        (long, short)
+    } else {
+        (short, long)
     }
 }
 
@@ -1575,31 +1455,19 @@ mod tests {
     }
     fn clipped_scenery(sink: &mut impl GeometrySink, index: u8) {
         sink.triangle(
-            Vec3 {
-                x: 0,
-                y: 12,
-                z: NEAR / 2,
-            },
-            Vec3 {
-                x: 12,
-                y: -12,
-                z: 64,
-            },
-            Vec3 {
-                x: -12,
-                y: -12,
-                z: 64,
-            },
+            Vec3::new(0.0, 12.0, NEAR / 2.0),
+            Vec3::new(12.0, -12.0, 64.0),
+            Vec3::new(-12.0, -12.0, 64.0),
             index & 15,
             0,
         );
     }
     fn tied_foreground(sink: &mut impl GeometrySink, index: u8) {
-        let z = if index & 1 == 0 { 42 } else { 53 };
+        let z = if index & 1 == 0 { 42.0 } else { 53.0 };
         sink.triangle(
-            Vec3 { x: -8, y: -8, z },
-            Vec3 { x: 0, y: 8, z },
-            Vec3 { x: 8, y: -8, z },
+            Vec3::new(-8.0, -8.0, z),
+            Vec3::new(0.0, 8.0, z),
+            Vec3::new(8.0, -8.0, z),
             index.wrapping_add(7) & 15,
             0,
         );
@@ -1625,7 +1493,7 @@ mod tests {
                 stage.count()
             };
             assert_eq!(raw_count, count);
-            let prefix = staged.project_scenery(raw_count, 0, 0);
+            let prefix = staged.project_scenery(raw_count, 0.0, 0.0);
             assert_eq!(prefix, count as u16 * 2, "every staged input splits");
             for index in 0..64 {
                 tied_foreground(&mut staged, index);
@@ -1665,7 +1533,7 @@ mod tests {
         };
         assert_eq!(count, SCENERY_CAPACITY as u8);
         assert_eq!(renderer.dropped, 1);
-        assert_eq!(renderer.project_scenery(count, 0, 0), 192);
+        assert_eq!(renderer.project_scenery(count, 0.0, 0.0), 192);
         // Starting another frame retires both the commands and overflow state.
         renderer.begin(6);
         assert_eq!(renderer.dropped, 0);
@@ -1674,38 +1542,38 @@ mod tests {
     #[test]
     fn replayed_scenery_drifts_only_backdrop_records_by_the_sky_parallax() {
         use crate::game::STATIC_SKY;
-        let far = |x: i16, y: i16| Vec3 { x, y, z: 2350 };
+        let far = |x: f32, y: f32| Vec3::new(x, y, 2350.0);
         let command = |renderer: &Renderer, index: usize| {
             let t = &renderer.triangles[index];
             (t.x, t.y, t.depth, t.color, t.reserved)
         };
         let mut plain = None;
-        for (dx, dy) in [(0, 0), (100, 32), (-100, -32), (37, -5)] {
+        for (dx, dy) in [(0.0, 0.0), (100.0, 32.0), (-100.0, -32.0), (37.0, -5.0), (12.25, -0.75)] {
             let mut direct = Renderer::new();
             let mut staged = Renderer::new();
             direct.begin(6);
             staged.begin(6);
             {
                 let mut stage = staged.scenery_stage();
-                stage.triangle(far(-800, 300), far(0, 900), far(800, 300), 14, STATIC_SKY);
+                stage.triangle(far(-800.0, 300.0), far(0.0, 900.0), far(800.0, 300.0), 14, STATIC_SKY);
                 // The depth modifier alone must never make scenery drift.
                 stage.triangle(
-                    far(-800, -300),
-                    far(0, 200),
-                    far(800, -300),
+                    far(-800.0, -300.0),
+                    far(0.0, 200.0),
+                    far(800.0, -300.0),
                     5,
                     DOUBLE_SKY_DEPTH,
                 );
                 assert_eq!(stage.count(), 2);
             }
             direct.triangle(
-                far(-800 - dx, 300 - dy),
-                far(-dx, 900 - dy),
-                far(800 - dx, 300 - dy),
+                far(-800.0 - dx, 300.0 - dy),
+                far(-dx, 900.0 - dy),
+                far(800.0 - dx, 300.0 - dy),
                 14,
                 STATIC_SKY,
             );
-            direct.triangle(far(-800, -300), far(0, 200), far(800, -300), 5, 0);
+            direct.triangle(far(-800.0, -300.0), far(0.0, 200.0), far(800.0, -300.0), 5, 0);
             assert_eq!(staged.project_scenery(2, dx, dy), 2);
             direct.finish();
             staged.finish();
@@ -1718,26 +1586,23 @@ mod tests {
             }
             let reference = *plain.get_or_insert((command(&staged, 0), command(&staged, 1)));
             // Backdrop moves against the pan; ordinary scenery never moves.
-            assert_eq!(command(&staged, 0) == reference.0, (dx, dy) == (0, 0));
+            assert_eq!(command(&staged, 0) == reference.0, (dx, dy) == (0.0, 0.0));
             assert_eq!(command(&staged, 1), reference.1);
         }
     }
     #[test]
     fn doubled_sky_depth_preserves_projected_shape_and_parallax() {
         use crate::game::STATIC_SKY;
-        for (dx, dy) in [(0, 0), (100, 32), (-100, -32), (37, -5)] {
-            for depth in [2350, 3072, 3584, 4064] {
+        for (dx, dy) in [(0.0, 0.0), (100.0, 32.0), (-100.0, -32.0), (37.0, -5.0), (12.25, -0.75)] {
+            for depth in [2350.0, 3072.0, 3584.0, 4064.0, 2717.5] {
                 let mut original = Renderer::new();
                 let mut distant = Renderer::new();
                 for (renderer, scale, flags) in [
-                    (&mut original, 1, STATIC_SKY),
-                    (&mut distant, 2, STATIC_SKY | DOUBLE_SKY_DEPTH),
+                    (&mut original, 1.0, STATIC_SKY),
+                    (&mut distant, 2.0, STATIC_SKY | DOUBLE_SKY_DEPTH),
                 ] {
-                    let points = [(-800, 300), (0, 900), (800, 300)].map(|(x, y)| Vec3 {
-                        x: x * scale,
-                        y: y * scale,
-                        z: depth * scale,
-                    });
+                    let points = [(-800.0, 300.0), (0.0, 900.0), (800.0, 300.0)]
+                        .map(|(x, y): (f32, f32)| Vec3::new(x * scale, y * scale, depth * scale));
                     renderer
                         .scenery_stage()
                         .triangle(points[0], points[1], points[2], 14, flags);
@@ -1749,7 +1614,8 @@ mod tests {
                     (a.x, a.y, a.color, a.reserved),
                     (b.x, b.y, b.color, b.reserved)
                 );
-                assert_eq!(b.depth, a.depth * 2);
+                // Doubling every coordinate is exact in binary floating point.
+                assert_eq!(b.depth, a.depth * 2.0);
                 assert_eq!(
                     b.reserved, STATIC_SKY,
                     "depth modifier retires after projection"
@@ -1765,44 +1631,23 @@ mod tests {
         renderer.scenery_last(1);
     }
     #[test]
-    fn commands_fit_four_kibibytes() {
-        assert_eq!(core::mem::size_of::<Triangle>() * TRIANGLE_CAPACITY, 4096);
-    }
-    #[test]
-    fn command_array_follows_six_byte_header() {
-        assert_eq!(core::mem::offset_of!(Renderer, triangles), 6);
-        assert_eq!(core::mem::size_of::<Renderer>(), 4102);
-    }
-    #[test]
     fn terrain_clear_coverage_survives_foreground_and_only_blocks_exterior_terrain() {
         for foreground_color in [0, 8] {
             let mut renderer = Renderer::new();
-            let mut add = |depth, color, flags| {
+            let mut add = |depth: f32, color, flags| {
                 renderer.triangle(
-                    Vec3 {
-                        x: -40,
-                        y: -40,
-                        z: depth,
-                    },
-                    Vec3 {
-                        x: 0,
-                        y: 40,
-                        z: depth,
-                    },
-                    Vec3 {
-                        x: 40,
-                        y: -40,
-                        z: depth,
-                    },
+                    Vec3::new(-40.0, -40.0, depth),
+                    Vec3::new(0.0, 40.0, depth),
+                    Vec3::new(40.0, -40.0, depth),
                     color,
                     flags,
                 );
             };
-            add(200, 1, crate::TERRAIN_CLEAR_GEOMETRY);
-            add(150, foreground_color, 0);
+            add(200.0, 1, crate::TERRAIN_CLEAR_GEOMETRY);
+            add(150.0, foreground_color, 0);
             // Deliberately misleading terrain key, matching the clipped
             // terrain failure: the protection must outlive the hull color.
-            add(100, 5, crate::EXTERIOR_TERRAIN);
+            add(100.0, 5, crate::EXTERIOR_TERRAIN);
             renderer.finish();
             let mut expected = [[0; BAND_PIXELS]; 25];
             for band in 0..25 {
@@ -1822,40 +1667,16 @@ mod tests {
             // Normal geometry can still cover the same protected pixel.
             renderer.begin(0);
             renderer.triangle(
-                Vec3 {
-                    x: -40,
-                    y: -40,
-                    z: 200,
-                },
-                Vec3 {
-                    x: 0,
-                    y: 40,
-                    z: 200,
-                },
-                Vec3 {
-                    x: 40,
-                    y: -40,
-                    z: 200,
-                },
+                Vec3::new(-40.0, -40.0, 200.0),
+                Vec3::new(0.0, 40.0, 200.0),
+                Vec3::new(40.0, -40.0, 200.0),
                 1,
                 crate::TERRAIN_CLEAR_GEOMETRY,
             );
             renderer.triangle(
-                Vec3 {
-                    x: -40,
-                    y: -40,
-                    z: 100,
-                },
-                Vec3 {
-                    x: 0,
-                    y: 40,
-                    z: 100,
-                },
-                Vec3 {
-                    x: 40,
-                    y: -40,
-                    z: 100,
-                },
+                Vec3::new(-40.0, -40.0, 100.0),
+                Vec3::new(0.0, 40.0, 100.0),
+                Vec3::new(40.0, -40.0, 100.0),
                 5,
                 0,
             );
@@ -1870,17 +1691,9 @@ mod tests {
         for flags in [crate::TERRAIN_CLEAR_GEOMETRY, crate::EXTERIOR_TERRAIN] {
             let mut renderer = Renderer::new();
             renderer.triangle(
-                Vec3 {
-                    x: -16,
-                    y: -16,
-                    z: NEAR / 2,
-                },
-                Vec3 { x: 0, y: 16, z: 64 },
-                Vec3 {
-                    x: 16,
-                    y: -16,
-                    z: 64,
-                },
+                Vec3::new(-16.0, -16.0, NEAR / 2.0),
+                Vec3::new(0.0, 16.0, 64.0),
+                Vec3::new(16.0, -16.0, 64.0),
                 2,
                 flags,
             );

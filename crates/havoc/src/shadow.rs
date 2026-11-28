@@ -5,20 +5,17 @@ use crate::{render::Renderer, Vec3};
 pub const CASTER_CAPACITY: usize = 64;
 /// Default C64 dark gray; Space Carrier selects black for its gray deck.
 pub const SHADOW_COLOR: u8 = 11;
-const ZERO: Vec3 = Vec3 { x: 0, y: 0, z: 0 };
+const ZERO: Vec3 = Vec3::ZERO;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Caster {
     pub center: Vec3,
-    pub half_x: i16,
-    pub half_z: i16,
+    pub half_x: f32,
+    pub half_z: f32,
     /// Low nibble: craft, hull, diamond, rectangle. Bits 4..5: quarter-turn.
     pub shape: u8,
 }
 
-/// Scratch retires before raster preparation. Native storage starts at $E800.
-#[repr(C)]
 pub struct ShadowFrame {
     casters: [Caster; CASTER_CAPACITY],
     caster_count: u8,
@@ -27,7 +24,6 @@ pub struct ShadowFrame {
     base_count: u16,
     command_count: u16,
 }
-const _: () = assert!(core::mem::size_of::<ShadowFrame>() <= 0x400);
 
 impl Default for ShadowFrame {
     fn default() -> Self {
@@ -40,8 +36,8 @@ impl ShadowFrame {
         Self {
             casters: [Caster {
                 center: ZERO,
-                half_x: 0,
-                half_z: 0,
+                half_x: 0.0,
+                half_z: 0.0,
                 shape: 0,
             }; CASTER_CAPACITY],
             caster_count: 0,
@@ -118,13 +114,13 @@ impl ShadowFrame {
         &self.casters[..self.caster_count as usize]
     }
 
-    pub fn render(&mut self, renderer: &mut Renderer, ground_y: i16, color: u8) {
+    pub fn render(&mut self, renderer: &mut Renderer, ground_y: f32, color: u8) {
         self.render_unsorted(renderer, ground_y, color);
         self.finish(renderer);
     }
 
     #[inline(never)]
-    pub fn render_unsorted(&mut self, renderer: &mut Renderer, ground_y: i16, color: u8) {
+    pub fn render_unsorted(&mut self, renderer: &mut Renderer, ground_y: f32, color: u8) {
         self.base_count = renderer.triangle_count;
         for index in 0..self.caster_count as usize {
             let caster = self.casters[index];
@@ -174,52 +170,51 @@ impl ShadowFrame {
 
 #[inline(always)]
 fn valid_caster(caster: Caster) -> bool {
-    caster.half_x > 0
-        && caster.half_x <= 4096
-        && caster.half_z > 0
-        && caster.half_z <= 4096
+    caster.half_x > 0.0
+        && caster.half_x <= 4096.0
+        && caster.half_z > 0.0
+        && caster.half_z <= 4096.0
         && caster.shape & 15 >= 1
         && caster.shape & 15 <= 4
 }
 
 #[inline(never)]
-fn footprint(caster: Caster, ground_y: i16) -> ([Vec3; 6], usize) {
+fn footprint(caster: Caster, ground_y: f32) -> ([Vec3; 6], usize) {
     let x = caster.half_x;
     let z = caster.half_z;
-    // Exact old template fractions, expressed as bounded shifts and additions.
-    // All half extents are positive and <=4096; the largest numerator is 36864.
     let (outline, len) = match caster.shape & 15 {
         1 => {
-            let inset = (((x as u16) << 3) + x as u16) >> 5;
-            let tail = (((z as u16) << 3) - z as u16) >> 3;
+            // A craft: nose forward, swept wings, a narrower tail.
+            let inset = x * (9.0 / 32.0);
+            let tail = z * (7.0 / 8.0);
             (
                 [
-                    (0, z),
-                    (x, -(z >> 2)),
-                    (inset as i16, -(tail as i16)),
-                    (0, -z),
-                    (-(inset as i16), -(tail as i16)),
-                    (-x, -(z >> 2)),
+                    (0.0, z),
+                    (x, -z / 4.0),
+                    (inset, -tail),
+                    (0.0, -z),
+                    (-inset, -tail),
+                    (-x, -z / 4.0),
                 ],
                 6,
             )
         }
         2 => {
-            let bow = ((x << 2) + x) >> 3;
+            let bow = x * (5.0 / 8.0);
             (
                 [
                     (-bow, z),
                     (bow, z),
-                    (x, z >> 1),
+                    (x, z / 2.0),
                     (x, -z),
                     (-x, -z),
-                    (-x, z >> 1),
+                    (-x, z / 2.0),
                 ],
                 6,
             )
         }
-        3 => ([(0, z), (x, 0), (0, -z), (-x, 0), (0, 0), (0, 0)], 4),
-        _ => ([(-x, z), (x, z), (x, -z), (-x, -z), (0, 0), (0, 0)], 4),
+        3 => ([(0.0, z), (x, 0.0), (0.0, -z), (-x, 0.0), (0.0, 0.0), (0.0, 0.0)], 4),
+        _ => ([(-x, z), (x, z), (x, -z), (-x, -z), (0.0, 0.0), (0.0, 0.0)], 4),
     };
     let mut points = [ZERO; 6];
     for index in 0..len {
@@ -230,11 +225,7 @@ fn footprint(caster: Caster, ground_y: i16) -> ([Vec3; 6], usize) {
             3 => (-z, x),
             _ => (x, z),
         };
-        points[index] = Vec3 {
-            x: caster.center.x.saturating_add(x),
-            y: ground_y,
-            z: caster.center.z.saturating_add(z),
-        };
+        points[index] = Vec3::new(caster.center.x + x, ground_y, caster.center.z + z);
     }
     (points, len)
 }

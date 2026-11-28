@@ -238,8 +238,8 @@ pub fn draw_corner(corner: u8, state: &DisplayState, output: &mut impl Surface) 
         }
     }
     if corner == 0 && state.fps != NO_FPS {
-        let whole = crate::math::div_u32_u16(state.fps as u32, 10);
-        let tens = crate::math::div_u32_u16(whole as u32, 10);
+        let whole = state.fps / 10;
+        let tens = whole / 10;
         let value = [
             b'F',
             if tens == 0 { b' ' } else { b'0' + tens as u8 },

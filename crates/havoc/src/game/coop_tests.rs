@@ -35,7 +35,7 @@ fn started(device: usize) -> Game {
     game.tick(&segment, &test_bank(0));
     assert_eq!(game.mode, Mode::Playing);
     assert_eq!(game.devices, device as u8 + 1);
-    game.invulnerability = 0;
+    game.invulnerability = 0.0;
     game
 }
 
@@ -43,7 +43,7 @@ fn coop(first: usize, second: usize) -> Game {
     let mut game = started(first);
     press(&mut game, second, FIRE);
     assert_eq!(game.devices, (first as u8 + 1) | (second as u8 + 1) << 4);
-    game.reserve.invulnerability = 0;
+    game.reserve.invulnerability = 0.0;
     game
 }
 
@@ -79,8 +79,8 @@ fn any_other_device_seats_the_second_player_with_a_fresh_ship() {
         assert!(game.reserve_present(), "{first} {second}");
         let ship = game.reserve;
         assert_eq!((ship.lives, ship.shield, ship.bombs, ship.score), (3, 100, 3, 0));
-        assert_eq!(ship.player, Vec3 { x: SECOND_SHIP_X, y: 0, z: PLAYER_Z });
-        assert_eq!(ship.invulnerability, 50);
+        assert_eq!(ship.player, Vec3::new(SECOND_SHIP_X, 0.0, PLAYER_Z));
+        assert_eq!(ship.invulnerability, 50.0);
         assert_eq!(game.score, 40, "the first player's ship is untouched");
         assert!(!game.swapped);
         // A third device cannot take the occupied seat.
@@ -156,13 +156,13 @@ fn second_player_shots_are_marked_and_their_kills_score_for_them() {
     game.shots = [Shot::EMPTY; SHOTS];
     game.missile_targets = [0; SHOTS];
     game.actors[0] = Actor {
-        pos: Vec3 { x: SECOND_SHIP_X, y: 0, z: 520 },
+        pos: Vec3::new(SECOND_SHIP_X, 0.0, 520.0),
         origin_x: SECOND_SHIP_X,
         kind: assets::FIGHTER,
         hp: 1,
         ..Actor::EMPTY
     };
-    game.shots[0] = Shot { pos: Vec3 { x: SECOND_SHIP_X, y: 0, z: 500 }, damage: 4, kind: 1, ..Shot::EMPTY };
+    game.shots[0] = Shot { pos: Vec3::new(SECOND_SHIP_X, 0.0, 500.0), damage: 4, kind: 1, ..Shot::EMPTY };
     game.missile_targets[0] = 0x80;
     game.update_shots(&bank);
     assert_eq!(game.actors[0].kind, 0);
@@ -176,23 +176,23 @@ fn second_player_shots_are_marked_and_their_kills_score_for_them() {
 fn hostile_fire_damages_only_the_ship_it_reaches_and_rolls_still_deflect() {
     let mut game = coop(J2, KEYS);
     let bank = test_bank(0);
-    let hostile = |x| Shot { pos: Vec3 { x, y: 0, z: PLAYER_Z + 18 }, damage: 12, kind: 2, ..Shot::EMPTY };
+    let hostile = |x: f32| Shot { pos: Vec3::new(x, 0.0, PLAYER_Z + 18.0), damage: 12, kind: 2, ..Shot::EMPTY };
     game.shots[0] = hostile(SECOND_SHIP_X);
     game.update_shots(&bank);
     assert_eq!((game.shield, game.reserve.shield), (100, 88));
-    game.reserve.invulnerability = 0;
-    game.reserve.roll_ticks = 10;
+    game.reserve.invulnerability = 0.0;
+    game.reserve.roll_ticks = 10.0;
     game.shots[0] = hostile(SECOND_SHIP_X);
     game.update_shots(&bank);
     assert_eq!(game.reserve.shield, 88, "a rolling ship deflects the shot");
-    game.shots[0] = hostile(0);
+    game.shots[0] = hostile(0.0);
     game.update_shots(&bank);
     assert_eq!((game.shield, game.reserve.shield), (88, 88));
     // Overlapping ships both take the hit.
-    game.invulnerability = 0;
-    game.reserve.roll_ticks = 0;
-    game.reserve.player.x = 0;
-    game.shots[0] = hostile(0);
+    game.invulnerability = 0.0;
+    game.reserve.roll_ticks = 0.0;
+    game.reserve.player.x = 0.0;
+    game.shots[0] = hostile(0.0);
     game.update_shots(&bank);
     assert_eq!((game.shield, game.reserve.shield), (76, 76));
 }
@@ -202,18 +202,18 @@ fn ramming_enemies_and_pickups_find_the_second_ship() {
     let mut game = coop(J2, KEYS);
     let bank = test_bank(0);
     game.actors[0] = Actor {
-        pos: Vec3 { x: SECOND_SHIP_X, y: 0, z: PLAYER_Z + SPEED },
+        pos: Vec3::new(SECOND_SHIP_X, 0.0, PLAYER_Z + SPEED),
         origin_x: SECOND_SHIP_X,
         kind: assets::FIGHTER,
         hp: 3,
-        approach_speed: 8,
+        approach_speed: 8.0,
         ..Actor::EMPTY
     };
     game.update_actors(&bank);
     assert_eq!(game.actors[0].kind, 0);
     assert_eq!((game.shield, game.reserve.shield), (100, 85));
     game.reserve.bombs = 1;
-    game.pickups[0] = Pickup { pos: Vec3 { x: SECOND_SHIP_X, y: 0, z: PLAYER_Z + SPEED }, kind: 2 };
+    game.pickups[0] = Pickup { pos: Vec3::new(SECOND_SHIP_X, 0.0, PLAYER_Z + SPEED), kind: 2 };
     game.update_pickups();
     assert_eq!(game.pickups[0].kind, 0);
     assert_eq!((game.bombs, game.reserve.bombs), (3, 2));
@@ -232,9 +232,9 @@ fn a_downed_ship_returns_in_place_while_its_partner_flies_on() {
     game.damage_player(10);
     game.swap_seats();
     assert_eq!(game.mode, Mode::Playing, "the stage keeps scrolling");
-    assert_eq!((game.reserve.lives, game.reserve.respawn_ticks), (2, 75));
+    assert_eq!((game.reserve.lives, game.reserve.respawn_ticks), (2, 75.0));
     assert_eq!(game.flying_ship(1), None);
-    assert_eq!(game.ships_near(Vec3 { x: SECOND_SHIP_X, y: 0, z: PLAYER_Z }, 12), 0);
+    assert_eq!(game.ships_near(Vec3::new(SECOND_SHIP_X, 0.0, PLAYER_Z), 12.0), 0);
     let mut held = [0; 3];
     held[KEYS] = FIRE | BOOST;
     for _ in 0..74 {
@@ -244,9 +244,9 @@ fn a_downed_ship_returns_in_place_while_its_partner_flies_on() {
     assert!(game.shots.iter().all(|shot| shot.kind != 1), "a downed ship cannot fire");
     step(&mut game, [0; 3]);
     let ship = game.reserve;
-    assert_eq!((ship.respawn_ticks, ship.shield, ship.invulnerability), (0, 100, 100));
-    assert_eq!(ship.player, Vec3 { x: SECOND_SHIP_X, y: 0, z: PLAYER_Z });
-    assert!(game.stage_ticks > rail + 70, "no checkpoint rewind");
+    assert_eq!((ship.respawn_ticks, ship.shield, ship.invulnerability), (0.0, 100, 100.0));
+    assert_eq!(ship.player, Vec3::new(SECOND_SHIP_X, 0.0, PLAYER_Z));
+    assert!(game.stage_ticks > rail + 70.0, "no checkpoint rewind");
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn both_ships_down_rewinds_to_the_checkpoint_together() {
     game.shield = 0;
     game.damage_player(1);
     game.swap_seats();
-    assert_eq!(game.reserve.respawn_ticks, 75);
+    assert_eq!(game.reserve.respawn_ticks, 75.0);
     game.shield = 1;
     game.damage_player(10);
     assert_eq!(game.mode, Mode::Respawning);
@@ -268,12 +268,12 @@ fn both_ships_down_rewinds_to_the_checkpoint_together() {
         step(&mut game, [0; 3]);
     }
     assert_eq!(game.mode, Mode::Playing);
-    assert!(game.stage_ticks < 10, "rewound to the checkpoint: {}", game.stage_ticks);
+    assert!(game.stage_ticks < 10.0, "rewound to the checkpoint: {}", game.stage_ticks);
     assert_eq!((game.lives, game.reserve.lives), (2, 2));
-    assert_eq!((game.respawn_ticks, game.reserve.respawn_ticks), (0, 0));
+    assert_eq!((game.respawn_ticks, game.reserve.respawn_ticks), (0.0, 0.0));
     assert_eq!((game.shield, game.reserve.shield), (100, 100));
     assert_eq!(game.reserve.player.x, SECOND_SHIP_X);
-    assert_eq!(game.player.x, 0);
+    assert_eq!(game.player.x, 0.0);
 }
 
 #[test]
@@ -292,20 +292,20 @@ fn a_player_out_of_lives_retires_and_may_rejoin_until_both_are_out() {
     assert!(game.reserve_present());
     assert_eq!((game.reserve.lives, game.reserve.score), (3, 0));
     // The first player retires while the second still flies.
-    game.reserve.invulnerability = 0;
+    game.reserve.invulnerability = 0.0;
     game.lives = 1;
     game.shield = 1;
     game.damage_player(10);
     assert_eq!(game.mode, Mode::Playing);
     assert_eq!(game.lives, 0);
     assert_eq!(game.flying_ship(0), None);
-    game.update_ships(&test_bank(0), false);
+    game.update_ships(&test_bank(0), false, 1);
     assert_eq!(game.view_y(), game.reserve.player.y);
     // ...and the first player's own device brings them back.
     press(&mut game, J2, FIRE);
     assert_eq!((game.lives, game.shield), (3, 100));
     // Game over only once neither ship has a life left.
-    game.invulnerability = 0;
+    game.invulnerability = 0.0;
     game.lives = 1;
     game.shield = 1;
     game.damage_player(10);
@@ -329,15 +329,15 @@ fn either_ship_boosting_speeds_the_world_but_steering_boost_stays_per_ship() {
     assert!(game.reserve.controls.flags & BOOST_ACTIVE != 0);
     let (rail, travel) = (game.stage_ticks, game.extra_travel_ticks);
     step(&mut game, [0; 3]);
-    assert_eq!(game.stage_ticks, rail + 2);
-    assert_eq!(game.extra_travel_ticks, travel + 1);
+    assert_eq!(game.stage_ticks, rail + 2.0);
+    assert_eq!(game.extra_travel_ticks, travel + 1.0);
     // Both boosting still advances boosted travel once per tick.
     feed(&mut game, [BOOST, 0, 0], [BOOST, 0, 0]);
     step(&mut game, [0; 3]);
     assert!(game.ship_boost());
     let travel = game.extra_travel_ticks;
     step(&mut game, [0; 3]);
-    assert_eq!(game.extra_travel_ticks, travel + 1);
+    assert_eq!(game.extra_travel_ticks, travel + 1.0);
 }
 
 #[test]
@@ -345,20 +345,20 @@ fn the_camera_frames_both_ships_and_stays_within_the_tested_range() {
     let mut game = coop(J2, KEYS);
     let bank = test_bank(0);
     let view = |game: &mut Game| {
-        game.update_ships(&bank, false);
+        game.update_ships(&bank, false, 1);
         game.view_y()
     };
-    game.player.y = 65;
-    game.reserve.player.y = -65;
-    assert_eq!(view(&mut game), 0);
-    game.reserve.player.y = 65;
-    assert_eq!(view(&mut game), 65);
-    game.reserve.respawn_ticks = 10;
-    game.player.y = -30;
-    assert_eq!(view(&mut game), -30, "a downed ship leaves the frame");
+    game.player.y = 65.0;
+    game.reserve.player.y = -65.0;
+    assert_eq!(view(&mut game), 0.0);
+    game.reserve.player.y = 65.0;
+    assert_eq!(view(&mut game), 65.0);
+    game.reserve.respawn_ticks = 10.0;
+    game.player.y = -30.0;
+    assert_eq!(view(&mut game), -30.0, "a downed ship leaves the frame");
     game.lives = 0;
-    game.reserve.respawn_ticks = 0;
-    assert_eq!(view(&mut game), 65, "a retired first player leaves the frame");
+    game.reserve.respawn_ticks = 0.0;
+    assert_eq!(view(&mut game), 65.0, "a retired first player leaves the frame");
     assert_eq!(game.view_x(), game.reserve.player.x);
 }
 
@@ -386,7 +386,7 @@ fn both_ships_render_with_the_second_in_red_trim() {
     }
     assert!(second.iter().all(|&(color, _)| color != 6 && color != 14));
     // A downed second ship is not drawn.
-    game.reserve.respawn_ticks = 5;
+    game.reserve.respawn_ticks = 5.0;
     let mut alone = Capture::default();
     game.render_foreground(&mut alone, &bank, 174);
     assert_eq!(&alone.0[..ship], &first[..]);
@@ -416,7 +416,7 @@ fn a_reused_actor_slot_drops_second_player_locks_but_keeps_their_owner() {
     game.missile_targets[0] = 0x80 | 4;
     game.missile_targets[1] = 4;
     game.missile_targets[2] = 0x80 | 2;
-    game.spawn_actor(Spawn { distance: 0, kind: assets::FIGHTER, x: 0, y: 0, flags: 0 }, 0, &bank);
+    game.spawn_actor(Spawn { distance: 0, kind: assets::FIGHTER, x: 0, y: 0, flags: 0 }, 0.0, &bank);
     assert_ne!(game.actors[3].kind, 0);
     assert_eq!(game.missile_targets[0], 0x80, "the second player's lock is dropped, its owner kept");
     assert_eq!(game.missile_targets[1], 0);
@@ -459,7 +459,7 @@ fn enemy_fire_alternates_between_flying_ships_and_skips_a_downed_one() {
     let first = [game.player.x, game.player.y];
     let second = [game.reserve.player.x, game.reserve.player.y];
     assert_ne!(first, second);
-    let mut aims = [[0i16; 2]; 4];
+    let mut aims = [[0.0f32; 2]; 4];
     for aim in &mut aims {
         step(&mut game, [0; 3]);
         *aim = game.aim;
@@ -468,7 +468,7 @@ fn enemy_fire_alternates_between_flying_ships_and_skips_a_downed_one() {
         assert!(pair[0] == first || pair[0] == second, "{:?}", pair[0]);
         assert_ne!(pair[0], pair[1], "successive ticks aim at alternate ships");
     }
-    game.reserve.respawn_ticks = 75;
+    game.reserve.respawn_ticks = 75.0;
     for _ in 0..4 {
         step(&mut game, [0; 3]);
         assert_eq!(game.aim, [game.player.x, game.player.y]);
@@ -482,14 +482,14 @@ fn the_boss_clear_bonus_goes_to_the_player_whose_shot_destroys_the_last_core() {
         let mut game = coop(J2, KEYS);
         let bank = test_bank(0);
         game.boss_started = true;
-        game.bosses[0].pos.z = 680;
+        game.bosses[0].pos.z = 680.0;
         game.bosses[0].left = 0;
         game.bosses[0].right = 0;
         game.bosses[0].core = 1;
         game.shots = [Shot::EMPTY; SHOTS];
         game.missile_targets = [0; SHOTS];
         let target = game.bosses[0].part_position(2, game.boss_divisor());
-        game.shots[0] = Shot { pos: Vec3 { z: target.z - 48, ..target }, kind: 1, damage: 4, ..Shot::EMPTY };
+        game.shots[0] = Shot { pos: Vec3 { z: target.z - 48.0, ..target }, kind: 1, damage: 4, ..Shot::EMPTY };
         game.missile_targets[0] = if second { 0x80 } else { 0 };
         game.update_shots(&bank);
         assert!(game.boss_defeated);
@@ -501,18 +501,18 @@ fn the_boss_clear_bonus_goes_to_the_player_whose_shot_destroys_the_last_core() {
 #[test]
 fn the_reticle_moves_to_the_second_ship_while_the_first_is_down_or_retired() {
     let mut game = coop(J2, KEYS);
-    game.stage_ticks = 100;
+    game.stage_ticks = 100.0;
     let first = game.reticle_position().unwrap();
-    game.respawn_ticks = 75;
+    game.respawn_ticks = 75.0;
     let second = game.reticle_position().unwrap();
     assert!(second.0 > first.0, "{first:?} {second:?}");
-    game.respawn_ticks = 0;
+    game.respawn_ticks = 0.0;
     assert_eq!(game.reticle_position(), Some(first));
     game.lives = 0;
     assert_eq!(game.reticle_position(), Some(second));
     // Alone, the dot always follows the only ship.
     let mut solo = started(J2);
-    solo.stage_ticks = 100;
-    solo.respawn_ticks = 75;
+    solo.stage_ticks = 100.0;
+    solo.respawn_ticks = 75.0;
     assert_eq!(solo.reticle_position(), Some(first));
 }

@@ -14,25 +14,17 @@ pub use effects::{AudioEvent, Effect, EffectsEngine, EFFECT_COUNT, PRIORITIES};
 
 /// Foreground routing for x_screen = 80 + 80*x/z: the middle eight pixels
 /// acquire a stereo pair. Behind/at the camera, retain the source's side.
-#[inline(never)]
-pub fn spatial_pan(x: i16, z: i16) -> i8 {
-    if x == 0 {
+#[inline(always)]
+pub fn spatial_pan(x: f32, z: f32) -> i8 {
+    if x == 0.0 {
         return 0;
     }
-    let side = if x < 0 { -100 } else { 100 };
-    if z < 0 {
-        return side;
-    }
-    let magnitude = x.unsigned_abs();
-    // A centered coordinate cannot exceed 1638 in i16 depth. This cheap
-    // high-byte bound makes the shift/add safe without a native divider.
-    if (magnitude >> 8) as u8 >= 8 {
-        return side;
-    }
-    if ((magnitude << 2) + magnitude) << 2 <= z as u16 {
+    if z > 0.0 && x.abs() * 20.0 <= z {
         0
+    } else if x < 0.0 {
+        -100
     } else {
-        side
+        100
     }
 }
 
@@ -41,59 +33,18 @@ mod spatial_tests {
     use super::spatial_pan;
 
     #[test]
-    fn center_is_five_percent_at_every_depth_and_extremes_cannot_wrap() {
-        for depth in [20, 180, 400, 2800, 32760] {
-            let edge = depth / 20;
-            for sign in [-1, 1] {
+    fn the_centre_is_five_percent_of_the_depth_and_the_camera_keeps_sides() {
+        for depth in [20.0, 180.0, 400.0, 2800.0, 32760.0] {
+            let edge = depth / 20.0;
+            for sign in [-1.0, 1.0] {
                 assert_eq!(spatial_pan(sign * edge, depth), 0);
-                assert_eq!(spatial_pan(sign * (edge + 1), depth), (sign * 100) as i8);
+                assert_eq!(spatial_pan(sign * (edge + 0.5), depth), (sign * 100.0) as i8);
             }
         }
-        for depth in [i16::MIN, -1, 0, 1, 8, i16::MAX] {
-            assert_eq!(spatial_pan(i16::MIN, depth), -100);
-            assert_eq!(spatial_pan(i16::MAX, depth), 100);
-            assert_eq!(spatial_pan(0, depth), 0);
-        }
-        assert_eq!(spatial_pan(-1, 0), -100);
-        assert_eq!(spatial_pan(1, -1), 100);
-    }
-
-    #[test]
-    fn bounded_routing_matches_wide_projection_arithmetic_for_every_input_value() {
-        let reference = |x: i16, z: i16| {
-            if i32::from(x).abs() * 20 <= i32::from(z.max(0)) {
-                0
-            } else if x < 0 {
-                -100
-            } else {
-                100
-            }
-        };
-        for x in i16::MIN..=i16::MAX {
-            let boundary = (i32::from(x).abs() * 20).min(i32::from(i16::MAX)) as i16;
-            for z in [
-                i16::MIN,
-                -1,
-                0,
-                1,
-                19,
-                20,
-                180,
-                400,
-                2800,
-                i16::MAX,
-                boundary.saturating_sub(1),
-                boundary,
-                boundary.saturating_add(1),
-            ] {
-                assert_eq!(spatial_pan(x, z), reference(x, z), "x{x}, z{z}");
-            }
-        }
-        for z in i16::MIN..=i16::MAX {
-            let edge = z.max(0) / 20;
-            for x in [-edge - 1, -edge, 0, edge, edge + 1] {
-                assert_eq!(spatial_pan(x, z), reference(x, z), "x{x}, z{z}");
-            }
+        for depth in [-30000.0, -1.0, 0.0] {
+            assert_eq!(spatial_pan(-0.25, depth), -100);
+            assert_eq!(spatial_pan(0.25, depth), 100);
+            assert_eq!(spatial_pan(0.0, depth), 0);
         }
     }
 }

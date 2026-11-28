@@ -19,13 +19,13 @@ fn frame(
     r.begin(game.sky_color());
     let mut shadows = havoc::shadow::ShadowFrame::new();
     game.render_with_shadows(&mut r, &mut shadows, bank, segment);
-    let aim = game.reticle_position();
+    let aim = game.reticle_position().map(|(x, y)| (x.floor() as i16, y.floor() as i16));
     let mut probe = render::PlayerPixelProbe::new([aim, None, None]);
     r.probe_player_pixels(&mut probe);
     let aim = aim.filter(|_| !probe.covered(0));
     let status = game.hud();
     let mut dust = SpaceDustFrame::EMPTY;
-    let ambient = dust.prepare(status.section, status.mode, game.travel_ticks());
+    let ambient = dust.prepare(status.section, status.mode, game.travel_time());
     let mut output = vec![0; 10_001];
     for band in 0..25u8 {
         let mut pixels = [0; 1280];
@@ -515,9 +515,9 @@ fn snapshot(source: Snapshot, out: &Path) -> Result<(), Box<dyn std::error::Erro
     };
     let mut game = match source {
         Snapshot::Title => Game::new(),
-        Snapshot::Victory(elapsed_ticks) => Game::preview_victory(elapsed_ticks),
+        Snapshot::Victory(elapsed_ticks) => Game::preview_victory(f32::from(elapsed_ticks)),
         Snapshot::Transition(section, elapsed_ticks) => {
-            Game::preview_transition(section, elapsed_ticks)
+            Game::preview_transition(section, f32::from(elapsed_ticks))
         }
         Snapshot::Section(section, distance) => {
             let mut game = Game::preview_at(section, distance);
@@ -595,7 +595,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .get(4)
                     .ok_or("transition needs elapsed milliseconds 0..8000")?
                     .parse::<u16>()?;
-                if section >= SEGMENT_COUNT - 1 || elapsed_ms > TRANSITION_TICKS * 20 {
+                if section >= SEGMENT_COUNT - 1 || elapsed_ms as f32 > TRANSITION_TICKS * 20.0 {
                     return Err(
                         "transition section must be 0..16 and elapsed milliseconds 0..8000".into(),
                     );

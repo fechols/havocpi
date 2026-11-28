@@ -18,7 +18,12 @@ mod terrain_visibility {
         }
     }
 
-    const POSITIONS: [(i16, i16); 5] = [(-100, -65), (100, -65), (-100, 65), (100, 65), (0, 0)];
+    const POSITIONS: [(f32, f32); 5] = [(-100.0, -65.0), (100.0, -65.0), (-100.0, 65.0), (100.0, 65.0), (0.0, 0.0)];
+
+    /// Rail units at the start of a level's section.
+    fn section_start(level: u8) -> u32 {
+        u32::from(level) * SECTION_TICKS as u32
+    }
 
     fn ship_faces(bank: &AssetBank<'_>) -> u16 {
         bank.face_count(assets::PLAYER) as u16 + 4
@@ -107,9 +112,9 @@ mod terrain_visibility {
 
     #[test]
     fn authored_hull_and_exhaust_stay_inside_the_terrain_free_prism_for_every_roll() {
-        let mut minimum_y = i16::MAX;
-        let mut maximum_x = i16::MIN;
-        let mut minimum_x = i16::MAX;
+        let mut minimum_y = f32::MAX;
+        let mut maximum_x = f32::MIN;
+        let mut minimum_x = f32::MAX;
         for level in 0..12 {
             let models = enemies::authored::model_bank(level);
             let bank = AssetBank::new(&models).unwrap();
@@ -118,13 +123,13 @@ mod terrain_visibility {
             for (x, y) in POSITIONS {
                 for roll in 0..=255u8 {
                     let mut game = running();
-                    set_rail(&mut game, level as u16 * SECTION_TICKS);
+                    set_rail(&mut game, section_start(level));
                     game.player.x = x;
                     game.player.y = y;
-                    // The same byte consumed by the mesh rotation covers all
-                    // orientations, including between the 25 native roll poses.
-                    game.flight.bank = (roll as i8 as i16) << 8;
-                    game.ticks = roll as u16;
+                    // Every signed 256th of a turn covers all orientations,
+                    // including between the 25 native roll poses.
+                    game.flight.bank = crate::math::turns256(f32::from(roll as i8));
+                    game.ticks = f32::from(roll);
                     let mut capture = Capture::default();
                     game.render_foreground(&mut capture, &bank, ship_faces(&bank));
                     assert_eq!(capture.0.len(), ship_faces(&bank) as usize);
@@ -136,12 +141,12 @@ mod terrain_visibility {
                         assert_ne!(color & 15, 0);
                         for point in points {
                             let world_y = point.y + game.scenery_camera_y();
-                            assert!(point.x > -145 && point.x < 145);
+                            assert!(point.x > -145.0 && point.x < 145.0);
                             assert!(
-                                world_y > -103,
+                                world_y > -103.0,
                                 "level {level}, roll {roll}, point {point:?}"
                             );
-                            assert!(point.z > 0);
+                            assert!(point.z > 0.0);
                             minimum_x = minimum_x.min(point.x);
                             maximum_x = maximum_x.max(point.x);
                             minimum_y = minimum_y.min(world_y);
@@ -150,9 +155,11 @@ mod terrain_visibility {
                 }
             }
         }
-        // Recorded with the composed Q8 matrix rotation; the earlier pair
-        // sequence rounded the mirrored wing tips one unit the other way.
-        assert_eq!((minimum_x, maximum_x, minimum_y), (-137, 136, -102));
+        // Recorded with the composed Q8 matrix rotation as (-137, 136, -102);
+        // the f32 rotation no longer rounds each vertex to a whole unit.
+        crate::assert_near!(minimum_x, -137.0, 1.0);
+        crate::assert_near!(maximum_x, 136.0, 1.0);
+        crate::assert_near!(minimum_y, -102.0, 1.0);
     }
 
     fn check_terrain_tags(game: &Game, segment: &Segment<'_>) -> usize {
@@ -164,7 +171,6 @@ mod terrain_visibility {
             &mut plain,
             segment,
             game.scenery_ticks(),
-            0,
             game.segment_index(),
             None,
             game.scenery_camera_y(),
@@ -180,9 +186,9 @@ mod terrain_visibility {
                 flags & (TERRAIN_CLEAR_GEOMETRY | EXTERIOR_TERRAIN),
                 EXTERIOR_TERRAIN
             );
-            let below = points.iter().all(|p| p.y + game.scenery_camera_y() <= -103);
-            let left = points.iter().all(|p| p.x <= -145);
-            let right = points.iter().all(|p| p.x >= 145);
+            let below = points.iter().all(|p| p.y + game.scenery_camera_y() <= -103.0);
+            let left = points.iter().all(|p| p.x <= -145.0);
+            let right = points.iter().all(|p| p.x >= 145.0);
             assert!(
                 below || left || right,
                 "tagged face enters the protected prism: {points:?}"
@@ -203,8 +209,8 @@ mod terrain_visibility {
             let segment = Segment::new(&bytes).unwrap();
             for phase in 0..1024 {
                 let mut game = running();
-                set_rail(&mut game, level as u16 * SECTION_TICKS + phase);
-                game.player.y = if phase & 1 == 0 { -65 } else { 65 };
+                set_rail(&mut game, section_start(level) + phase);
+                game.player.y = if phase & 1 == 0 { -65.0 } else { 65.0 };
                 assert_eq!(check_terrain_tags(&game, &segment), 0);
             }
         }
@@ -212,12 +218,12 @@ mod terrain_visibility {
             let bytes = mission_segment(outgoing);
             let segment = Segment::new(&bytes).unwrap();
             let mut wildlife_faces = 0;
-            for elapsed in 0..TRANSITION_TICKS {
+            for elapsed in 0..TRANSITION_TICKS as u16 {
                 let mut game = running();
                 game.mode = Mode::Transition;
-                set_rail(&mut game, (outgoing as u16 + 1) * SECTION_TICKS);
-                game.transition_ticks = elapsed;
-                game.player.y = if elapsed & 1 == 0 { -65 } else { 65 };
+                set_rail(&mut game, section_start(outgoing + 1));
+                game.transition_ticks = f32::from(elapsed);
+                game.player.y = if elapsed & 1 == 0 { -65.0 } else { 65.0 };
                 wildlife_faces += check_terrain_tags(&game, &segment);
             }
             assert!(
@@ -235,30 +241,18 @@ mod terrain_visibility {
             let mut game = running();
             set_rail(&mut game, level as u32 * SECTION_TICKS as u32);
             game.shots[0] = Shot {
-                pos: Vec3 {
-                    x: 0,
-                    y: -180,
-                    z: 400,
-                },
+                pos: Vec3::new(0.0, -180.0, 400.0),
                 kind: 2,
                 damage: 12,
                 ..Shot::EMPTY
             };
             game.explosions[0] = Explosion {
-                pos: Vec3 {
-                    x: 60,
-                    y: -90,
-                    z: 300,
-                },
-                ticks: 1,
+                pos: Vec3::new(60.0, -90.0, 300.0),
+                ticks: 1.0,
                 color: 7,
             };
             game.pickups[0] = Pickup {
-                pos: Vec3 {
-                    x: -60,
-                    y: 0,
-                    z: 450,
-                },
+                pos: Vec3::new(-60.0, 0.0, 450.0),
                 kind: 1,
             };
             let mut capture = Capture::default();
@@ -339,9 +333,9 @@ mod terrain_visibility {
         let segment = Segment::new(&bytes).unwrap();
         let mut game = running();
         set_rail(&mut game, 34);
-        game.player.x = 100;
-        game.player.y = -65;
-        game.flight.bank = -12 * 256;
+        game.player.x = 100.0;
+        game.player.y = -65.0;
+        game.flight.bank = crate::math::turns256(-12.0);
         let (pixels, covered) = compare_ship(&game, &bank, &segment, false);
         assert_eq!(covered, 0, "terrain covered {covered}/{pixels} ship pixels");
         assert!(
@@ -352,9 +346,9 @@ mod terrain_visibility {
 
     fn set_pose(game: &mut Game, pose: u8) {
         if pose < 3 {
-            game.flight.bank = [-12 * 256, 0, 12 * 256][pose as usize];
+            game.flight.bank = crate::math::turns256([-12.0, 0.0, 12.0][pose as usize]);
         } else {
-            game.roll_ticks = [24, 18, 12, 6][(pose - 3) as usize];
+            game.roll_ticks = [24.0, 18.0, 12.0, 6.0][(pose - 3) as usize];
             // Quarter-turn samples cover all four orientation quadrants. The
             // geometric proof above separately exercises every signed angle.
             game.roll_direction = 1;
@@ -389,9 +383,10 @@ mod terrain_visibility {
     // planes bound every camera-to-target ray, even for the bunker corners
     // extending thirteen units beyond the ordinary central corridor.
     fn fortress_clear(point: Vec3) -> bool {
-        let y = i32::from(point.y);
-        let x = i32::from(point.x);
-        y > -103 && 495 * (y + 105) > 240 * (x - 145) && 495 * (y + 105) > 240 * (-x - 145)
+        let Vec3 { x, y, .. } = point;
+        y > -103.0
+            && 495.0 * (y + 105.0) > 240.0 * (x - 145.0)
+            && 495.0 * (y + 105.0) > 240.0 * (-x - 145.0)
     }
 
     fn assert_fortress_terrain_outside(game: &Game, segment: &Segment<'_>) {
@@ -400,13 +395,13 @@ mod terrain_visibility {
                 y: p.y + game.scenery_camera_y(),
                 ..p
             });
-            let below = points.iter().all(|p| p.y <= -103);
+            let below = points.iter().all(|p| p.y <= -103.0);
             let right = points
                 .iter()
-                .all(|p| 495 * (i32::from(p.y) + 105) <= 240 * (i32::from(p.x) - 145));
+                .all(|p| 495.0 * (p.y + 105.0) <= 240.0 * (p.x - 145.0));
             let left = points
                 .iter()
-                .all(|p| 495 * (i32::from(p.y) + 105) <= 240 * (-i32::from(p.x) - 145));
+                .all(|p| 495.0 * (p.y + 105.0) <= 240.0 * (-p.x - 145.0));
             assert!(
                 below || left || right,
                 "terrain intersects the bunker clear region at scene {}: {points:?}",
@@ -423,8 +418,8 @@ mod terrain_visibility {
             let segment = Segment::new(&bytes).unwrap();
             assert_eq!(bank.enemy(assets::TURRET).render_mode, 0);
             let mut spawns = 0;
-            let mut largest_x = 0;
-            let mut lowest_y = i16::MAX;
+            let mut largest_x = 0.0f32;
+            let mut lowest_y = f32::MAX;
             for index in 0..segment.spawn_count() {
                 let spawn = segment.spawn(index);
                 if spawn.kind != assets::TURRET {
@@ -436,9 +431,9 @@ mod terrain_visibility {
                 let mut game = running();
                 set_rail(
                     &mut game,
-                    level as u16 * SECTION_TICKS + (spawn.distance + 7) / 8,
+                    section_start(level) + u32::from((spawn.distance + 7) / 8),
                 );
-                game.spawn_actor(spawn, 0, &bank);
+                game.spawn_actor(spawn, 0.0, &bank);
                 assert_eq!(game.actors[0].kind, assets::TURRET);
                 // Real enemy motion changes only depth, including throughout
                 // its visible lifetime; no animated roll invalidates the bounds.
@@ -449,13 +444,13 @@ mod terrain_visibility {
                         &game.player,
                         0,
                     );
-                    game.actors[0].age += 1;
+                    game.actors[0].age += 1.0;
                     assert_eq!(
                         (game.actors[0].pos.x, game.actors[0].pos.y),
-                        (spawn.x, spawn.y)
+                        (f32::from(spawn.x), f32::from(spawn.y))
                     );
                 }
-                for (z, limit, count) in [(400, 174, bank.face_count(assets::TURRET) as usize), (1201, 174, 2), (400, 2, 2)] {
+                for (z, limit, count) in [(400.0, 174, bank.face_count(assets::TURRET) as usize), (1201.0, 174, 2), (400.0, 2, 2)] {
                     game.actors[0].pos.z = z;
                     let target = combat_capture(&game, &bank, limit);
                     assert_eq!(target.0.len(), count);
@@ -470,7 +465,7 @@ mod terrain_visibility {
                             lowest_y = lowest_y.min(point.y);
                             largest_x = largest_x.max(point.x.abs());
                             if game.stage_info.enemy_profile == 0 {
-                                assert!(point.x.abs() < 145 && point.y > -103);
+                                assert!(point.x.abs() < 145.0 && point.y > -103.0);
                             } else {
                                 assert!(fortress_clear(point));
                             }
@@ -482,18 +477,18 @@ mod terrain_visibility {
                 spawns >= 5,
                 "stage {level} must exercise authored ground encounters"
             );
-            assert_eq!(lowest_y, -98);
+            crate::assert_near!(lowest_y, -98.0, 1e-3);
             assert!(
                 largest_x
                     <= if assets::STAGE_INFOS[level as usize].enemy_profile == 0 {
-                        145
+                        145.0
                     } else {
-                        158
+                        158.0
                     }
             );
         }
-        for y in [0, 24, 40, 56] {
-            assert!(fortress_clear(Vec3 { x: 0, y, z: 0 }));
+        for y in [0.0, 24.0, 40.0, 56.0] {
+            assert!(fortress_clear(Vec3::new(0.0, y, 0.0)));
         }
     }
 
@@ -515,7 +510,7 @@ mod terrain_visibility {
             for mode in [Mode::Playing, Mode::Attract] {
                 let mut game = running();
                 game.mode = mode;
-                set_rail(&mut game, stage as u16 * SECTION_TICKS);
+                set_rail(&mut game, section_start(stage));
                 game.shield = 255;
                 for elapsed in 1..=first_tick {
                     game.tick(&segment, &bank);
@@ -523,12 +518,10 @@ mod terrain_visibility {
                     let present = game.actors.iter().any(|actor| actor.kind == assets::TURRET);
                     assert_eq!(present, elapsed == first_tick);
                 }
-                assert_eq!(game.scenery_ticks(), first_tick);
+                assert_eq!(game.scenery_ticks(), f32::from(first_tick));
                 assert_fortress_terrain_outside(&game, &segment);
             }
-            for rail in
-                (stage as u16 * SECTION_TICKS + first_tick)..((stage as u16 + 1) * SECTION_TICKS)
-            {
+            for rail in (section_start(stage) + u32::from(first_tick))..section_start(stage + 1) {
                 let mut game = running();
                 set_rail(&mut game, rail);
                 assert_fortress_terrain_outside(&game, &segment);
@@ -536,7 +529,7 @@ mod terrain_visibility {
             for phase in 0..1024 {
                 let mut game = running();
                 game.mode = Mode::Attract;
-                set_rail(&mut game, stage as u16 * SECTION_TICKS + phase);
+                set_rail(&mut game, section_start(stage) + phase);
                 assert_fortress_terrain_outside(&game, &segment);
             }
         }
@@ -575,7 +568,7 @@ mod terrain_visibility {
         let first_tick = (first.distance + 7) / 8;
         let mut game = running();
         set_rail(&mut game, first_tick);
-        game.spawn_actor(first, 0, &bank);
+        game.spawn_actor(first, 0.0, &bank);
         assert_eq!(game.actors[0].hp, 255);
         let mut visible_frames = 0;
         let mut previously_obscured = 0;
@@ -584,7 +577,7 @@ mod terrain_visibility {
             if game.actors[0].kind == 0 {
                 break;
             }
-            assert_eq!((game.actors[0].pos.x, game.actors[0].pos.y), (-70, -110));
+            assert_eq!((game.actors[0].pos.x, game.actors[0].pos.y), (-70.0, -110.0));
             let target = combat_capture(&game, &bank, 174);
             let terrain = terrain_capture(&game, &segment);
             let (visible, covered) = compare_geometry(&target.0, &terrain.0, false);
@@ -616,7 +609,7 @@ mod terrain_visibility {
         let bytes = mission_segment(4);
         let segment = Segment::new(&bytes).unwrap();
         let mut game = running();
-        set_rail(&mut game, 4 * SECTION_TICKS + 34);
+        set_rail(&mut game, section_start(4) + 34);
         game.actors[0] = enemy(assets::ROCK, -70, -110, 400);
         let mut target = combat_capture(&game, &bank, 174);
         assert!(
@@ -638,21 +631,9 @@ mod terrain_visibility {
         // protected pixels just as it rejects the authored colored facets.
         let exterior = [(
             [
-                Vec3 {
-                    x: -200,
-                    y: -100,
-                    z: 100,
-                },
-                Vec3 {
-                    x: 0,
-                    y: 200,
-                    z: 100,
-                },
-                Vec3 {
-                    x: 200,
-                    y: -100,
-                    z: 100,
-                },
+                Vec3::new(-200.0, -100.0, 100.0),
+                Vec3::new(0.0, 200.0, 100.0),
+                Vec3::new(200.0, -100.0, 100.0),
             ],
             5,
             EXTERIOR_TERRAIN,
@@ -687,29 +668,29 @@ mod terrain_visibility {
                 // Include near clipping, full meshes at their far cutoff, ordinary
                 // far proxies, and the same proxy forced by a tight face budget.
                 for (z, limit) in [
-                    (8, 174),
-                    (24, 174),
-                    (80, 174),
-                    (120, 174),
-                    (180, 174),
-                    (280, 174),
-                    (400, 174),
-                    (800, 174),
-                    (1200, 174),
-                    (1201, 174),
-                    (1800, 174),
-                    (400, 2),
+                    (8.0, 174),
+                    (24.0, 174),
+                    (80.0, 174),
+                    (120.0, 174),
+                    (180.0, 174),
+                    (280.0, 174),
+                    (400.0, 174),
+                    (800.0, 174),
+                    (1200.0, 174),
+                    (1201.0, 174),
+                    (1800.0, 174),
+                    (400.0, 2),
                 ] {
                     for side in [-1, 1] {
-                        for player_y in [-65, 0, 65] {
+                        for player_y in [-65.0, 0.0, 65.0] {
                             for phase in 0..64 {
                                 for mode in [Mode::Playing, Mode::Attract] {
                                     let mut game = running();
                                     game.mode = mode;
-                                    set_rail(&mut game, level as u16 * SECTION_TICKS + 320 + phase);
+                                    set_rail(&mut game, section_start(level) + 320 + phase);
                                     game.player.y = player_y;
                                     let x = side * spawn.x.abs();
-                                    game.spawn_actor(Spawn { x, ..spawn }, 0, &bank);
+                                    game.spawn_actor(Spawn { x, ..spawn }, 0.0, &bank);
                                     game.actors[0].pos.z = z;
                                     let target = combat_capture(&game, &bank, limit);
                                     let terrain = terrain_capture(&game, &segment);
@@ -747,8 +728,8 @@ mod terrain_visibility {
                 for phase in 0..64 {
                     for pose in 0..7 {
                         let mut game = running();
-                        set_rail(&mut game, level as u16 * SECTION_TICKS + phase);
-                        game.ticks = phase;
+                        set_rail(&mut game, section_start(level) + phase);
+                        game.ticks = phase as f32;
                         game.player.x = x;
                         game.player.y = y;
                         set_pose(&mut game, pose);
@@ -762,12 +743,12 @@ mod terrain_visibility {
             let bank = AssetBank::new(&models).unwrap();
             let bytes = mission_segment(outgoing);
             let segment = Segment::new(&bytes).unwrap();
-            for elapsed in [0, 63, 64, 127, 199, 255, 319, 399] {
+            for elapsed in [0.0, 63.0, 64.0, 127.0, 199.0, 255.0, 319.0, 399.0] {
                 for (x, y) in POSITIONS {
                     for pose in 0..7 {
                         let mut game = running();
                         game.mode = Mode::Transition;
-                        set_rail(&mut game, (outgoing as u16 + 1) * SECTION_TICKS);
+                        set_rail(&mut game, section_start(outgoing + 1));
                         game.transition_ticks = elapsed;
                         game.ticks = elapsed;
                         game.player.x = x;

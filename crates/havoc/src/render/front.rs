@@ -192,8 +192,8 @@ impl FrontBand {
     pub(super) fn ambient(&mut self, band: u8, ambient: Option<&SpaceDustFrame>, canvas: &mut impl FrontCanvas) {
         if let Some(ambient) = ambient {
             for &(x, y) in ambient.positions() {
-                if y >> 3 == band {
-                    self.geometry_span((y & 7) as usize, x as usize, x as usize + 1, crate::space_dust::COLOR, canvas);
+                if y < 200.0 && (y as u8) >> 3 == band {
+                    self.geometry_span((y as u8 & 7) as usize, x as usize, x as usize + 1, crate::space_dust::COLOR, canvas);
                 }
             }
         }

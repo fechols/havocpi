@@ -1,203 +1,88 @@
-//! Perspective projection with a small, exact target-side vertex cache.
+//! Perspective projection: `x' = cx + sx·x/z` and `y' = cy − sy·y/z`.
 //!
-//! `x' = 80 + 80·x/z` and `y' = 100 − 133·y/z`, computed as one 16×16 product
-//! per axis: z is normalised to `d ∈ 128..=255` with a signed exponent `e`
-//! (`z ≈ d·2^e`), each axis has a 128-entry table of `scale·32768/d`, and
-//! `>> (15 + e)` moves the binary point back (y is negated first, so both
-//! axes round the way the renderer always did). Projected points always lie at
-//! or behind the near plane (z ≥ 8), so `e ≥ −4`; the tables are exact to
-//! one part in 20,000, far finer than the pixel grid. The native kernel
-//! `fast_project` performs the identical arithmetic.
+//! The C64's picture is 160 × 200 with `(sx, sy) = (80, 133)` about its
+//! centre; a host may project into a picture of its own (`set_viewport`).
+//! Projected points always lie at or behind the near plane, so `z > 0`.
 use crate::Vec3;
 
-const fn projection_table(scale: u32) -> [u16; 128] {
-    let mut table = [0; 128];
-    let mut i = 0;
-    while i < 128 {
-        let d = i as u32 + 128;
-        table[i] = ((scale * 32768 + d / 2) / d) as u16;
-        i += 1;
-    }
-    table
-}
-/// `80·32768/d` for `d = 128 + index`; shared with the native kernel.
-#[no_mangle]
-static PROJECT_X: [u16; 128] = projection_table(80);
-/// `133·32768/d` for `d = 128 + index`; shared with the native kernel.
-#[no_mangle]
-static PROJECT_Y: [u16; 128] = projection_table(133);
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct Entry {
-    point: Vec3,
-    screen: [i16; 2],
-}
-#[cfg(test)]
-const EMPTY: Entry = Entry {
-    point: Vec3 { x: 0, y: 0, z: 0 },
-    screen: [0; 2],
-};
-const _: [(); 10] = [(); core::mem::size_of::<Entry>()];
-
-const BAND_ADDRESS: usize = 0x8e00;
-const CACHE_ADDRESS: usize = BAND_ADDRESS;
-const CACHE_BYTES: usize = core::mem::size_of::<[Entry; 64]>();
-const _: () = {
-    assert!(CACHE_BYTES == 640);
-    assert!(CACHE_ADDRESS >= BAND_ADDRESS);
-    assert!(CACHE_ADDRESS + CACHE_BYTES <= BAND_ADDRESS + crate::render::BAND_PIXELS);
-    assert!(BAND_ADDRESS + crate::render::BAND_PIXELS <= 0x9300);
-};
-
-
-#[inline(never)]
-pub fn begin_frame() {
-}
-
-#[inline(never)]
-pub fn project(point: Vec3) -> (i16, i16) {
-    project_uncached(point)
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn project_cached(cache: &mut [Entry; 64], point: Vec3) -> (i16, i16) {
-    // Multiplications by 13 and 7 written as shifted adds: same hash, no
-    // 16-bit multiply helper on the target. The cache is a memo keyed by the
-    // whole point, so the native emit kernel's cheaper byte-mix index yields
-    // the same projections; only the hit rate could differ.
-    let y = point.y as u16;
-    let z = point.z as u16;
-    let mixed = (point.x as u16)
-        .wrapping_add((y << 3).wrapping_add(y << 2).wrapping_add(y))
-        .wrapping_add((z << 3).wrapping_sub(z));
-    let index = ((mixed ^ (mixed >> 6) ^ (mixed >> 12)) & 63) as usize;
-    let entry = &mut cache[index];
-    if entry.point == point {
-        return (entry.screen[0], entry.screen[1]);
-    }
-    entry.point = point;
-    {
-        let (x, y) = project_reference(point);
-        entry.screen = [x, y];
-    }
-    (entry.screen[0], entry.screen[1])
-}
-
-#[inline(never)]
-fn project_uncached(point: Vec3) -> (i16, i16) {
-    #[cfg(any(test, feature = "host-tools"))]
-    if let Some(view) = viewport() {
-        return view.project(point);
-    }
-    project_reference(point)
-}
-
-/// A picture other than the C64's 160 x 200, for hosts that draw the game's triangles themselves: its
-/// size in pixels, its centre, and the pixels a unit of x/z and of y/z cover (in 256ths). The C64's own
-/// picture is `x' = 80 + 80 x/z`, `y' = 100 - 133 y/z`.
-#[cfg(any(test, feature = "host-tools"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A picture to project into: its size in pixels, the centre of view and the
+/// scale in pixels per unit of `x/z` and `y/z`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
-    pub width: i16,
-    pub height: i16,
-    pub centre: (i16, i16),
-    pub scale: (i32, i32),
+    pub width: f32,
+    pub height: f32,
+    pub centre: (f32, f32),
+    pub scale: (f32, f32),
 }
 
-#[cfg(any(test, feature = "host-tools"))]
 impl Viewport {
-    /// As `project_reference` rounds: x toward the left, y toward the top.
-    pub fn project(&self, point: Vec3) -> (i16, i16) {
-        let z = point.z as u16 as i64;
-        if z == 0 {
+    /// The C64's picture.
+    pub const C64: Self = Self {
+        width: crate::render::WIDTH as f32,
+        height: crate::render::HEIGHT as f32,
+        centre: (80.0, 100.0),
+        scale: (80.0, 133.0),
+    };
+
+    #[inline(always)]
+    pub fn project(&self, point: Vec3) -> (f32, f32) {
+        if point.z <= 0.0 {
             return self.centre;
         }
-        let x = (point.x as i64 * self.scale.0 as i64).div_euclid(z * 256);
-        let y = (-(point.y as i64) * self.scale.1 as i64).div_euclid(z * 256);
-        ((self.centre.0 as i64 + x).clamp(-8191, 8191) as i16, (self.centre.1 as i64 + y).clamp(-8191, 8191) as i16)
+        let r = 1.0 / point.z;
+        (self.centre.0 + point.x * self.scale.0 * r, self.centre.1 - point.y * self.scale.1 * r)
     }
 }
 
-#[cfg(any(test, feature = "host-tools"))]
 std::thread_local! {
     static VIEWPORT: core::cell::Cell<Option<Viewport>> = const { core::cell::Cell::new(None) };
 }
 
 /// The picture this thread projects into: `None` (as every thread starts) is the C64's.
-#[cfg(any(test, feature = "host-tools"))]
-pub fn set_viewport(view: Option<Viewport>) { VIEWPORT.with(|v| v.set(view)); }
-
-#[cfg(any(test, feature = "host-tools"))]
-pub fn viewport() -> Option<Viewport> { VIEWPORT.with(|v| v.get()) }
-
-/// The picture's size in pixels: where triangles are culled.
-pub(crate) fn picture_size() -> (i16, i16) {
-    #[cfg(any(test, feature = "host-tools"))]
-    if let Some(view) = viewport() {
-        return (view.width, view.height);
-    }
-    (crate::render::WIDTH as i16, crate::render::HEIGHT as i16)
+pub fn set_viewport(view: Option<Viewport>) {
+    VIEWPORT.with(|v| v.set(view));
 }
 
-/// The projection arithmetic itself; the native build runs it in assembly.
-fn project_reference(point: Vec3) -> (i16, i16) {
-    let mut d = point.z as u16;
-    if d == 0 {
-        return (80, 100);
-    }
-    let mut e = 0i8;
-    while d > 255 {
-        d >>= 1;
-        e += 1;
-    }
-    while d < 128 {
-        d <<= 1;
-        e -= 1;
-    }
-    let shift = (15 + e) as u32;
-    let x = (point.x as i32 * PROJECT_X[(d - 128) as usize] as i32) >> shift;
-    // Negate before the shift so y rounds toward the top of the screen, the
-    // direction the renderer always used.
-    let y = (-(point.y as i32) * PROJECT_Y[(d - 128) as usize] as i32) >> shift;
-    ((80 + x).clamp(-8191, 8191) as i16, (100 + y).clamp(-8191, 8191) as i16)
+pub fn viewport() -> Option<Viewport> {
+    VIEWPORT.with(|v| v.get())
+}
+
+#[inline(always)]
+fn current() -> Viewport {
+    viewport().unwrap_or(Viewport::C64)
+}
+
+
+#[inline(always)]
+pub fn project(point: Vec3) -> (f32, f32) {
+    current().project(point)
+}
+
+/// The picture's size in pixels: where triangles are culled.
+pub(crate) fn picture_size() -> (f32, f32) {
+    let view = current();
+    (view.width, view.height)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn cache_hits_and_collisions_preserve_projection() {
-        let mut cache = [EMPTY; 64];
-        let mut random = 0x21ab_6734u32;
-        for _ in 0..10000 {
-            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
-            // Full-range coordinates down to the near plane must not overflow.
-            let near = crate::render::NEAR as u32;
-            let point = Vec3 {
-                x: random as i16,
-                y: (random >> 16) as i16,
-                z: (near + random % (32768 - near)) as i16,
-            };
-            let expected = project_uncached(point);
-            assert_eq!(project_cached(&mut cache, point), expected);
-            assert_eq!(project_cached(&mut cache, point), expected);
-        }
-        for y in [i16::MIN, -30001, -30000, -29999, 29999, 30000, 30001, i16::MAX] {
-            for z in [crate::render::NEAR, 255, 256, 32767] {
-                let (_, projected) = project_uncached(Vec3 { x: 0, y, z });
-                let exact = (100 - (y as i64 * 133) / z as i64).clamp(-8191, 8191) as i16;
-                if exact.abs() == 8191 {
-                    assert_eq!(projected, exact, "y {y} z {z}");
-                } else {
-                    // Normalized reciprocals carry a small relative error.
-                    assert!(
-                        (projected - exact).abs() <= 2 + exact.abs() / 64,
-                        "y {y} z {z}: {projected} vs {exact}"
-                    );
-                }
-            }
-        }
+    fn the_c64_projection_maps_the_view_pyramid_onto_the_picture() {
+        assert_eq!(project(Vec3::new(0.0, 0.0, 100.0)), (80.0, 100.0));
+        assert_eq!(project(Vec3::new(100.0, 0.0, 100.0)), (160.0, 100.0));
+        assert_eq!(project(Vec3::new(-100.0, 75.0, 100.0)), (0.0, 0.25));
+        assert_eq!(project(Vec3::new(5.0, 5.0, 0.0)), (80.0, 100.0));
+    }
+
+    #[test]
+    fn a_host_viewport_replaces_the_c64_picture_on_its_thread() {
+        let view = Viewport { width: 640.0, height: 360.0, centre: (320.0, 180.0), scale: (272.0, 239.4) };
+        set_viewport(Some(view));
+        assert_eq!(project(Vec3::new(0.0, 0.0, 50.0)), (320.0, 180.0));
+        assert_eq!(picture_size(), (640.0, 360.0));
+        set_viewport(None);
+        assert_eq!(picture_size(), (160.0, 200.0));
     }
 }

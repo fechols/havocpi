@@ -1667,15 +1667,15 @@ fn flying_lane_limits(index: u8) -> [(i16, i16); 2] {
             1
         };
         for phase in 0..phases {
-            let rotation = havoc::math::RotationMatrix::new(0, 0, (phase * 2) as u8);
+            let rotation = havoc::math::RotationMatrix::new(0.0, 0.0, havoc::math::turns256((phase * 2) as f32));
             for vertex in 0..bank.vertex_count(kind) {
-                let point = rotation.apply(bank.vertex_bytes(kind, vertex), 8 - bank.shift(kind));
-                half_x = half_x.max(point.x.abs());
+                let point = rotation.apply(bank.vertex(kind, vertex));
+                half_x = half_x.max(point.x.abs().ceil() as i16);
             }
         }
         // Projection has equal horizontal focal length and viewport half-width,
         // so the visible near-plane rectangle extends to +/-NEAR in world X.
-        let safe_center = half_x + havoc::render::NEAR + 1;
+        let safe_center = half_x + havoc::render::NEAR as i16 + 1;
         let limits = if profile == 1 && kind == FIGHTER {
             // The skimmer finishes its 220-unit crossing at age 110, while its
             // center is still beyond z=629 even for a late admission. Keep its

@@ -412,26 +412,25 @@ mod tests {
             for index in 0..count {
                 let mut triangle = Triangle::EMPTY;
                 for corner in 0..3 {
-                    triangle.x[corner] = (next() % 400) as i16 - 120;
-                    triangle.y[corner] = (next() % 400) as i16 - 100;
+                    // 1/16-pixel corners around the picture.
+                    triangle.x[corner] = (next() % 6400) as f32 / 16.0 - 120.0;
+                    triangle.y[corner] = (next() % 6400) as f32 / 16.0 - 100.0;
                 }
-                let area = (triangle.x[1] as i32 - triangle.x[0] as i32)
-                    * (triangle.y[2] as i32 - triangle.y[0] as i32)
-                    - (triangle.y[1] as i32 - triangle.y[0] as i32)
-                        * (triangle.x[2] as i32 - triangle.x[0] as i32);
-                if area < 0 {
+                let [x, y] = [triangle.x, triangle.y].map(|v| v.map(f64::from));
+                let area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+                if area < 0.0 {
                     triangle.x.swap(1, 2);
                     triangle.y.swap(1, 2);
                 }
                 triangle.reserved = ((index & 3) as u8) << 5;
                 triangle.color = (next() & 15) as u8;
-                triangle.depth = (next() & 3) as i16;
+                triangle.depth = (next() & 3) as f32;
                 renderer.triangles[index] = triangle;
             }
             renderer.triangle_count = count as u16;
             renderer.finish();
             let mut dust = SpaceDustFrame::EMPTY;
-            let ambient = dust.prepare(12, Mode::Playing, 49);
+            let ambient = dust.prepare(12, Mode::Playing, 49.0);
             let mut expected = [[0; BAND_PIXELS]; 25];
             for band in 0..25 {
                 renderer.render_band_with_ambient(band, &mut expected[band as usize], ambient);
@@ -483,7 +482,7 @@ mod tests {
                 }
                 for (index, (head, tail)) in prepared[..count].iter_mut().enumerate() {
                     raster_rows(head, tail, band * 8, |_, _, _, _| {});
-                    assert_eq!(unsafe { pass.head_ptr(index).read_unaligned() }, *head,
+                    assert_eq!(pass.heads[index], *head,
                         "persistent head advanced more than once: count {count}, band {band}, index {index}");
                     assert_eq!(pass.tails[index], *tail, "coverage prepass changed a tail");
                 }

@@ -430,12 +430,8 @@ impl<'a> AssetBank<'a> {
     #[inline(always)]
     pub fn vertex(&self, id: u8, index: u8) -> Vec3 {
         let [x, y, z] = self.vertex_bytes(id, index);
-        let shift = self.shift(id);
-        Vec3 {
-            x: (x as i16) << shift,
-            y: (y as i16) << shift,
-            z: (z as i16) << shift,
-        }
+        let unit = (1u32 << self.shift(id)) as f32;
+        Vec3::new(x as f32 * unit, y as f32 * unit, z as f32 * unit)
     }
     #[inline(always)]
     pub fn face(&self, id: u8, index: u8) -> ([u8; 3], u8) {

@@ -329,7 +329,7 @@ fn completed_enemy_surfaces_keep_ground_bases_and_original_vertex_bounds() {
         let mut max = [i16::MIN; 3];
         for index in 0..bank.vertex_count(mesh) {
             let vertex = bank.vertex(mesh, index);
-            for (axis, value) in [vertex.x, vertex.y, vertex.z].into_iter().enumerate() {
+            for (axis, value) in [vertex.x, vertex.y, vertex.z].map(|value| value as i16).into_iter().enumerate() {
                 min[axis] = min[axis].min(value);
                 max[axis] = max[axis].max(value);
             }
@@ -408,9 +408,9 @@ fn child_guardian_mesh_reuses_an_unspawned_slot_and_preserves_its_open_aperture(
     assert!((0..segment.spawn_count()).all(|index| segment.spawn(index).kind != CRYSTAL));
     for vertex in 0..bank.vertex_count(CRYSTAL) {
         let point = bank.vertex(CRYSTAL, vertex);
-        assert_eq!(point.z, 0);
-        assert!(point.x.abs() <= 70 && point.y.abs() <= 55);
-        assert!(point.x.abs() >= 14 || point.y.abs() >= 25);
+        assert_eq!(point.z, 0.0);
+        assert!(point.x.abs() <= 70.0 && point.y.abs() <= 55.0);
+        assert!(point.x.abs() >= 14.0 || point.y.abs() >= 25.0);
     }
     // Every face bridges one edge of the inner and outer rings. No triangle
     // crosses the center or fills the opening containing the exposed core.
@@ -444,8 +444,8 @@ fn every_quantized_model_has_outward_solids_and_explicit_thin_panel_backs() {
                     continue;
                 }
                 let [a, b, c] = indices.map(|vertex| bank.vertex(mesh, vertex));
-                let ab = [b.x - a.x, b.y - a.y, b.z - a.z].map(i64::from);
-                let ac = [c.x - a.x, c.y - a.y, c.z - a.z].map(i64::from);
+                let ab = [b.x - a.x, b.y - a.y, b.z - a.z].map(|value| value as i64);
+                let ac = [c.x - a.x, c.y - a.y, c.z - a.z].map(|value| value as i64);
                 assert_ne!(
                     [
                         ab[1] * ac[2] - ab[2] * ac[1],
@@ -516,7 +516,7 @@ fn every_quantized_model_has_outward_solids_and_explicit_thin_panel_backs() {
                     visited[face] = true;
                     let [a, b, c] = faces[face].0.map(|index| {
                         let point = bank.vertex(mesh, index);
-                        [point.x, point.y, point.z].map(i64::from)
+                        [point.x, point.y, point.z].map(|value| value as i64)
                     });
                     volume += a[0] * (b[1] * c[2] - b[2] * c[1])
                         + a[1] * (b[2] * c[0] - b[0] * c[2])
@@ -597,12 +597,12 @@ fn shadow_descriptors_cover_scaled_quantized_mesh_bounds_in_every_bank() {
                 (
                     shape.offset_x,
                     shape.half_x,
-                    points.iter().map(|p| p.x).collect::<Vec<_>>(),
+                    points.iter().map(|p| p.x as i16).collect::<Vec<_>>(),
                 ),
                 (
                     shape.offset_z,
                     shape.half_z,
-                    points.iter().map(|p| p.z).collect::<Vec<_>>(),
+                    points.iter().map(|p| p.z as i16).collect::<Vec<_>>(),
                 ),
             ] {
                 let min = *values.iter().min().unwrap();
@@ -671,8 +671,7 @@ fn every_actor_mesh_is_fully_behind_the_near_plane_at_the_retire_depth() {
         for mesh in [FIGHTER, DIVER, TURRET, BUILDING, ROCK] {
             let front = (0..bank.vertex_count(mesh))
                 .map(|index| bank.vertex(mesh, index).z)
-                .max()
-                .unwrap();
+                .fold(f32::MIN, f32::max);
             assert!(
                 havoc::game::ACTOR_RETIRE_Z + front < havoc::render::NEAR,
                 "level {level} mesh {mesh} reaches z {front}"
@@ -993,9 +992,9 @@ fn orbital_meshes_fit_the_unchanged_cache_and_keep_tumbling_obstacles_centered()
     for level in 12..SEGMENT_COUNT {
         let bytes = baked_assets::model_bank(level);
         let bank = AssetBank::new(&bytes).unwrap();
-        let extent = |kind, axis: fn(havoc::Vec3) -> i16| {
+        let extent = |kind, axis: fn(havoc::Vec3) -> f32| {
             let values: Vec<_> = (0..bank.vertex_count(kind))
-                .map(|i| axis(bank.vertex(kind, i)))
+                .map(|i| axis(bank.vertex(kind, i)) as i16)
                 .collect();
             (*values.iter().min().unwrap(), *values.iter().max().unwrap())
         };
@@ -1016,7 +1015,7 @@ fn orbital_meshes_fit_the_unchanged_cache_and_keep_tumbling_obstacles_centered()
         for index in 0..bank.face_count(ROCK) {
             let [a, b, c] = bank.face(ROCK, index).0.map(|vertex| {
                 let p = bank.vertex(ROCK, vertex);
-                [p.x, p.y, p.z].map(i64::from)
+                [p.x, p.y, p.z].map(|value| value as i64)
             });
             let volume = a[0] * (b[1] * c[2] - b[2] * c[1])
                 + a[1] * (b[2] * c[0] - b[0] * c[2])
@@ -1089,7 +1088,7 @@ fn asteroid_detail_distance_keeps_coarse_shell_closed_and_transforms_both_sizes(
         for (face, _) in coarse {
             let [a, b, c] = face.map(|index| {
                 let v = bank.vertex(ROCK, index);
-                [v.x, v.y, v.z].map(i64::from)
+                [v.x, v.y, v.z].map(|value| value as i64)
             });
             let volume = a[0] * (b[1] * c[2] - b[2] * c[1])
                 + a[1] * (b[2] * c[0] - b[0] * c[2])
@@ -1097,19 +1096,14 @@ fn asteroid_detail_distance_keeps_coarse_shell_closed_and_transforms_both_sizes(
             assert!(volume > 0, "stage {level}: coarse asteroid faces inward");
         }
         for half in [false, true] {
-            let threshold = if half { 160 } else { 320 };
-            for z in [threshold - 1, threshold, threshold + 1, 900] {
-                for [yaw, pitch, roll] in [[0, 0, 0], [32, 83, 201], [128, 64, 192], [255; 3]] {
-                    let position = Vec3 { x: -57, y: 43, z };
+            let threshold = if half { 160.0 } else { 320.0 };
+            for z in [threshold - 1.0, threshold, threshold + 1.0, 900.0] {
+                for angles in [[0u8, 0, 0], [32, 83, 201], [128, 64, 192], [255; 3]] {
+                    let [yaw, pitch, roll] = angles.map(|angle| havoc::math::turns256(f32::from(angle)));
+                    let position = Vec3::new(-57.0, 43.0, z);
                     let rotation = RotationMatrix::new(yaw, pitch, roll);
-                    let direct = |index| {
-                        let v = rotation.apply(bank.vertex_bytes(ROCK, index), 8 + half as u8);
-                        Vec3 {
-                            x: v.x + position.x,
-                            y: v.y + position.y,
-                            z: v.z + z,
-                        }
-                    };
+                    let scale = if half { 0.5 } else { 1.0 };
+                    let direct = |index| rotation.apply(bank.vertex(ROCK, index) * scale) + position;
                     let faces = if z >= threshold {
                         coarse.to_vec()
                     } else {
@@ -1135,10 +1129,10 @@ fn asteroid_detail_distance_keeps_coarse_shell_closed_and_transforms_both_sizes(
         &mut ground,
         &bank,
         ROCK,
-        Vec3 { x: 0, y: 0, z: 900 },
-        0,
-        0,
-        0,
+        Vec3::new(0.0, 0.0, 900.0),
+        0.0,
+        0.0,
+        0.0,
         false,
     );
     assert_eq!(ground.0.len(), bank.face_count(ROCK) as usize);
@@ -1156,8 +1150,8 @@ fn dreadnought_blue_hull_preserves_its_size_and_clearance_above_the_gray_deck() 
     for vertex in 0..bank.vertex_count(CARRIER) {
         let point = bank.vertex(CARRIER, vertex);
         // The yellow markings are the highest surface of the scenery deck.
-        assert!(point.y > -103, "boss vertex intersects the flight deck");
-        for (axis, value) in [point.x, point.y, point.z].into_iter().enumerate() {
+        assert!(point.y > -103.0, "boss vertex intersects the flight deck");
+        for (axis, value) in [point.x, point.y, point.z].map(|value| value as i16).into_iter().enumerate() {
             min[axis] = min[axis].min(value);
             max[axis] = max[axis].max(value);
         }

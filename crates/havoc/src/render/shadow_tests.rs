@@ -1,7 +1,7 @@
 use super::*;
 use std::vec::Vec;
 
-fn triangle(x: [i16; 3], y: [i16; 3], depth: i16, color: u8, flags: u8) -> Triangle {
+fn triangle(x: [f32; 3], y: [f32; 3], depth: f32, color: u8, flags: u8) -> Triangle {
     Triangle {
         x,
         y,
@@ -11,7 +11,7 @@ fn triangle(x: [i16; 3], y: [i16; 3], depth: i16, color: u8, flags: u8) -> Trian
     }
 }
 
-fn signature(command: Triangle) -> ([i16; 3], [i16; 3], i16, u8, u8) {
+fn signature(command: Triangle) -> ([f32; 3], [f32; 3], f32, u8, u8) {
     (
         command.x,
         command.y,
@@ -25,35 +25,35 @@ const BASE_COUNT: usize = 4;
 fn source_scene(ink: u8) -> Vec<Triangle> {
     std::vec![
         triangle(
-            [18, 142, 18],
-            [12, 12, 184],
-            500,
+            [18.0, 142.0, 18.0],
+            [12.0, 12.0, 184.0],
+            500.0,
             5,
             crate::EXTERIOR_TERRAIN
         ),
         triangle(
-            [64, 95, 64],
-            [88, 88, 118],
-            500,
+            [64.0, 95.0, 64.0],
+            [88.0, 88.0, 118.0],
+            500.0,
             1,
             crate::TERRAIN_CLEAR_GEOMETRY
         ),
         // Ordinary objects do not cut or reshape the flat shadow layer.
-        triangle([105, 155, 155], [45, 45, 145], 300, 5, 0),
-        triangle([2, 15, 2], [24, 24, 39], 600, 5, 0),
+        triangle([105.0, 155.0, 155.0], [45.0, 45.0, 145.0], 300.0, 5, 0),
+        triangle([2.0, 15.0, 2.0], [24.0, 24.0, 39.0], 600.0, 5, 0),
         // Deliberately unordered depths: the suffix never participates in sorting.
         triangle(
-            [24, 150, 24],
-            [46, 46, 185],
-            800,
+            [24.0, 150.0, 24.0],
+            [46.0, 46.0, 185.0],
+            800.0,
             ink,
             crate::EXTERIOR_TERRAIN
         ),
-        triangle([8, 37, 8], [20, 20, 72], 16, ink, crate::EXTERIOR_TERRAIN),
+        triangle([8.0, 37.0, 8.0], [20.0, 20.0, 72.0], 16.0, ink, crate::EXTERIOR_TERRAIN),
         triangle(
-            [42, 145, 42],
-            [36, 36, 192],
-            900,
+            [42.0, 145.0, 42.0],
+            [36.0, 36.0, 192.0],
+            900.0,
             ink,
             crate::EXTERIOR_TERRAIN
         ),
@@ -88,7 +88,7 @@ fn coverage(command: Triangle, band: u8) -> [bool; BAND_PIXELS] {
 fn expected(band: u8, ink: u8) -> [u8; BAND_PIXELS] {
     let commands = source_scene(ink);
     let mut order: Vec<usize> = (0..BASE_COUNT).collect();
-    order.sort_by_key(|&index| core::cmp::Reverse(commands[index].depth));
+    order.sort_by(|&a, &b| commands[b].depth.total_cmp(&commands[a].depth));
     order.extend(BASE_COUNT..commands.len());
     let mut output = [6; BAND_PIXELS];
     for index in order {
@@ -132,13 +132,14 @@ fn ground_layer_preserves_base_ties_and_leaves_suffix_unsorted() {
         let mut full = Renderer::new();
         full.triangle_count = 256;
         for (index, command) in full.triangles.iter_mut().enumerate() {
-            *command = triangle([index as i16, 160, 0], [0, 0, 200], index as i16, 0, 0);
+            *command = triangle([index as f32, 160.0, 0.0], [0.0, 0.0, 200.0], index as f32, 0, 0);
         }
         full.finish_ground_shadows(base_count);
         let actual: Vec<_> = full.triangles.iter().map(|t| t.x[0]).collect();
-        let expected: Vec<_> = (0..base_count as i16)
+        let expected: Vec<_> = (0..base_count)
             .rev()
-            .chain(base_count as i16..256)
+            .chain(base_count..256)
+            .map(f32::from)
             .collect();
         assert_eq!(actual, expected, "base_count={base_count}");
     }
@@ -221,17 +222,9 @@ fn prepared_ground_layer_matches_reference_through_hidden_bands() {
 
 fn clipped() -> [Vec3; 3] {
     [
-        Vec3 { x: 0, y: 12, z: 4 },
-        Vec3 {
-            x: 12,
-            y: -12,
-            z: 64,
-        },
-        Vec3 {
-            x: -12,
-            y: -12,
-            z: 64,
-        },
+        Vec3::new(0.0, 12.0, 4.0),
+        Vec3::new(12.0, -12.0, 64.0),
+        Vec3::new(-12.0, -12.0, 64.0),
     ]
 }
 
@@ -267,7 +260,7 @@ fn ground_shadow_overflow_can_restore_the_complete_base_scene() {
     let mut renderer = Renderer::new();
     renderer.triangle_count = 255;
     for command in &mut renderer.triangles[..255] {
-        *command = triangle([0, 160, 0], [0, 0, 200], 100, 5, 0);
+        *command = triangle([0.0, 160.0, 0.0], [0.0, 0.0, 200.0], 100.0, 5, 0);
     }
     let base: Vec<_> = renderer.triangles[..255]
         .iter()

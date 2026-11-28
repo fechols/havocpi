@@ -3,12 +3,9 @@ mod space_carrier {
     use super::*;
     use crate::shadow::ShadowFrame;
 
-    fn encounter(phase: u16, player_y: i16, boss_z: i16, exposed: bool) -> Game {
+    fn encounter(phase: u16, player_y: f32, boss_z: f32, exposed: bool) -> Game {
         let mut game = running();
-        set_rail(
-            &mut game,
-            16 * u32::from(SECTION_TICKS) + 2560 + u32::from(phase),
-        );
+        set_rail(&mut game, section_start(16) + 2560 + u32::from(phase));
         game.player.y = player_y;
         game.boss_started = true;
         game.bosses[0].pos.z = boss_z;
@@ -97,8 +94,8 @@ mod space_carrier {
         let bytes = mission_segment(16);
         let segment = Segment::new(&bytes).unwrap();
         let mut shadowed_ground = 0;
-        for player_y in [-65, 0, 65] {
-            for boss_z in [1800, 900, 680] {
+        for player_y in [-65.0, 0.0, 65.0] {
+            for boss_z in [1800.0, 900.0, 680.0] {
                 for exposed in [false, true] {
                     for phase in 0..64 {
                         let game = encounter(phase, player_y, boss_z, exposed);
@@ -146,7 +143,7 @@ mod space_carrier {
         for kind in [assets::FIGHTER, assets::DIVER, assets::CARRIER] {
             let mut darkened = [0usize; 2];
             for phase in 0..64 {
-                let mut game = encounter(phase, -65, 680, false);
+                let mut game = encounter(phase, -65.0, 680.0, false);
                 game.boss_started = kind == assets::CARRIER;
                 if kind != assets::CARRIER {
                     game.actors[0] = enemy(kind, 0, 0, 680);
@@ -195,7 +192,7 @@ mod space_carrier {
         // A complete scroll period avoids tying the regression to stage-origin
         // offsets, while keeping the two sources of overdraw independent.
         for phase in 0..64 {
-            let game = encounter(phase, 0, 680, false);
+            let game = encounter(phase, 0.0, 680.0, false);
             let boss = combat_capture(&game, &bank, 174);
             let deck = deck(&game, &segment);
             let isolated = scene_pixels(&game, &bank, &boss.0, &[], false, false);
@@ -222,21 +219,17 @@ mod space_carrier {
     fn protection_ends_with_boss_group_and_preserves_ordinary_foreground_occlusion() {
         let models = enemies::authored::model_bank(16);
         let bank = AssetBank::new(&models).unwrap();
-        let mut game = encounter(0, 0, 680, true);
+        let mut game = encounter(0, 0.0, 680.0, true);
         let boss = combat_capture(&game, &bank, 174);
         game.shots[0] = Shot {
-            pos: Vec3 { x: 0, y: 0, z: 300 },
+            pos: Vec3::new(0.0, 0.0, 300.0),
             kind: 1,
             damage: 2,
             ..Shot::EMPTY
         };
         game.explosions[0] = Explosion {
-            pos: Vec3 {
-                x: 50,
-                y: 0,
-                z: 400,
-            },
-            ticks: 5,
+            pos: Vec3::new(50.0, 0.0, 400.0),
+            ticks: 5.0,
             color: 7,
         };
         game.actors[0] = enemy(assets::FIGHTER, -50, 0, 500);
@@ -254,21 +247,9 @@ mod space_carrier {
         // Use an independent screen-filling face to make ownership unambiguous.
         let occluder = [(
             [
-                Vec3 {
-                    x: -200,
-                    y: -100,
-                    z: 100,
-                },
-                Vec3 {
-                    x: 0,
-                    y: 200,
-                    z: 100,
-                },
-                Vec3 {
-                    x: 200,
-                    y: -100,
-                    z: 100,
-                },
+                Vec3::new(-200.0, -100.0, 100.0),
+                Vec3::new(0.0, 200.0, 100.0),
+                Vec3::new(200.0, -100.0, 100.0),
             ],
             5,
             0,
@@ -286,20 +267,19 @@ mod space_carrier {
         let segment = Segment::new(&bytes).unwrap();
         let mut sides = [false; 2];
         for phase in 0..128 {
-            let game = encounter(phase, 0, 680, false);
+            let game = encounter(phase, 0.0, 680.0, false);
             let boss = combat_capture(&game, &bank, 174);
             let boss_width = boss
                 .0
                 .iter()
                 .flat_map(|face| face.0)
                 .map(|p| p.x.abs())
-                .max()
-                .unwrap();
+                .fold(f32::MIN, f32::max);
             assert!(boss
                 .0
                 .iter()
                 .flat_map(|face| face.0)
-                .all(|p| p.y + game.scenery_camera_y() > -103));
+                .all(|p| p.y + game.scenery_camera_y() > -103.0));
             let mut scenery = Capture::default();
             game.render_scenery(&mut scenery, &segment);
             let mut deck_faces = 0;
@@ -309,9 +289,11 @@ mod space_carrier {
                 if flags & EXTERIOR_TERRAIN != 0 {
                     deck_faces += 1;
                     assert!(matches!(color, 7 | 11 | 12));
-                    assert!(points
-                        .iter()
-                        .all(|p| matches!(p.y + game.scenery_camera_y(), -105 | -103)));
+                    // The deck's two heights, in world space.
+                    assert!(points.iter().all(|p| {
+                        let y = p.y + game.scenery_camera_y();
+                        (y + 105.0).abs() < 1e-3 || (y + 103.0).abs() < 1e-3
+                    }));
                 } else if flags & STATIC_SKY == 0 {
                     hull_faces += 1;
                     assert!(
@@ -319,7 +301,7 @@ mod space_carrier {
                         "parked hull enters boss footprint: {points:?}"
                     );
                     assert!(points.iter().all(|p| p.x.signum() == points[0].x.signum()));
-                    sides[usize::from(points[0].x > 0)] = true;
+                    sides[usize::from(points[0].x > 0.0)] = true;
                 }
             }
             assert_eq!(deck_faces, 24);

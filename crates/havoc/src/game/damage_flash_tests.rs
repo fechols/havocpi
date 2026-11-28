@@ -3,15 +3,15 @@ use super::*;
 
 fn running_at(stage: u8) -> Game {
     let mut game = Game::new();
-    game.reset_scene(Mode::Playing, stage, 0);
+    game.reset_scene(Mode::Playing, stage, 0.0);
     game
 }
 
-fn target(kind: u8, x: i16, z: i16) -> Actor {
+fn target(kind: u8, x: f32, z: f32) -> Actor {
     Actor {
         kind,
         hp: 20,
-        pos: Vec3 { x, y: 0, z },
+        pos: Vec3::new(x, 0.0, z),
         ..Actor::EMPTY
     }
 }
@@ -19,7 +19,7 @@ fn target(kind: u8, x: i16, z: i16) -> Actor {
 fn shoot(game: &mut Game, bank: &AssetBank<'_>, pos: Vec3, kind: u8, damage: u8) {
     game.shots[0] = Shot {
         pos: Vec3 {
-            z: pos.z - 20,
+            z: pos.z - 20.0,
             ..pos
         },
         kind,
@@ -30,8 +30,8 @@ fn shoot(game: &mut Game, bank: &AssetBank<'_>, pos: Vec3, kind: u8, damage: u8)
     assert_eq!(game.shots[0].kind, 0, "fixture must hit its target");
 }
 
-fn next_feedback_frame(game: &mut Game, elapsed_ticks: u16) {
-    game.ticks = game.ticks.wrapping_add(elapsed_ticks);
+fn next_feedback_frame(game: &mut Game, elapsed_ticks: f32) {
+    game.ticks = (game.ticks + elapsed_ticks) % CLOCK_PERIOD;
     game.prepare_damage_feedback_frame();
 }
 
@@ -40,8 +40,8 @@ fn enemy_damage_flashes_for_lasers_charged_shots_missiles_and_bombs() {
     let bank = test_bank(0);
     for (kind, damage) in [(1, 1), (1, 3), (3, 4), (0, 8)] {
         let mut game = running_at(0);
-        game.actors[0] = target(assets::FIGHTER, 0, 520);
-        game.actors[1] = target(assets::DIVER, 250, 520);
+        game.actors[0] = target(assets::FIGHTER, 0.0, 520.0);
+        game.actors[1] = target(assets::DIVER, 250.0, 520.0);
         if kind == 0 {
             game.bomb(&bank);
         } else {
@@ -50,11 +50,11 @@ fn enemy_damage_flashes_for_lasers_charged_shots_missiles_and_bombs() {
         }
         assert_eq!(
             (game.actors[0].hp, game.actor_hit_flash_ticks[0]),
-            (20 - damage, 21)
+            (20 - damage, 21.0)
         );
         assert_eq!(
             (game.actors[1].hp, game.actor_hit_flash_ticks[1]),
-            if kind == 0 { (12, 21) } else { (20, 0) },
+            if kind == 0 { (12, 21.0) } else { (20, 0.0) },
             "projectile hits must not flash another actor"
         );
     }
@@ -65,19 +65,19 @@ fn blocked_and_zero_damage_hits_do_not_start_or_refresh_an_enemy_flash() {
     let bank = test_bank(0);
     for kind in [1, 3] {
         let mut game = running_at(0);
-        game.actors[0] = target(assets::ROCK, 0, 520);
+        game.actors[0] = target(assets::ROCK, 0.0, 520.0);
         game.actors[0].hp = 255;
         let pos = actor_center_sim(&game.actors[0], &bank);
         shoot(&mut game, &bank, pos, kind, 4);
-        assert_eq!((game.actors[0].hp, game.actor_hit_flash_ticks[0]), (255, 0));
+        assert_eq!((game.actors[0].hp, game.actor_hit_flash_ticks[0]), (255, 0.0));
         game.bomb(&bank);
-        assert_eq!((game.actors[0].hp, game.actor_hit_flash_ticks[0]), (255, 0));
+        assert_eq!((game.actors[0].hp, game.actor_hit_flash_ticks[0]), (255, 0.0));
 
-        game.actors[0] = target(assets::FIGHTER, 0, 520);
-        game.actor_hit_flash_ticks[0] = 14;
+        game.actors[0] = target(assets::FIGHTER, 0.0, 520.0);
+        game.actor_hit_flash_ticks[0] = 14.0;
         let pos = actor_center_sim(&game.actors[0], &bank);
         shoot(&mut game, &bank, pos, kind, 0);
-        assert_eq!((game.actors[0].hp, game.actor_hit_flash_ticks[0]), (20, 14));
+        assert_eq!((game.actors[0].hp, game.actor_hit_flash_ticks[0]), (20, 14.0));
     }
 }
 
@@ -91,15 +91,15 @@ fn small_debris_flashes_on_a_surviving_hit_and_still_dies_immediately() {
             flags: assets::SMALL_DEBRIS,
             ..Spawn::default()
         },
-        1280,
+        1280.0,
         &bank,
     );
     let pos = actor_center_sim(&game.actors[0], &bank);
     shoot(&mut game, &bank, pos, 1, 1);
-    assert_eq!((game.actors[0].hp, game.actor_hit_flash_ticks[0]), (1, 21));
+    assert_eq!((game.actors[0].hp, game.actor_hit_flash_ticks[0]), (1, 21.0));
     shoot(&mut game, &bank, pos, 1, 1);
     assert_eq!(game.actors[0].kind, 0);
-    assert!(game.explosions.iter().any(|effect| effect.ticks > 0));
+    assert!(game.explosions.iter().any(|effect| effect.ticks > 0.0));
 }
 
 #[test]
@@ -110,24 +110,20 @@ fn every_boss_flashes_from_turret_and_exposed_core_damage_only() {
             for part in [-1, 0, 1] {
                 let mut game = running_at(stage);
                 game.boss_started = true;
-                game.bosses[0].pos.z = 680;
+                game.bosses[0].pos.z = 680.0;
                 let pos = if part == 0 {
                     game.bosses[0].left = 0;
                     game.bosses[0].right = 0;
-                    Vec3 {
-                        x: 0,
-                        y: 0,
-                        z: game.bosses[0].pos.z + BOSS_CORE_Z,
-                    }
+                    Vec3::new(0.0, 0.0, game.bosses[0].pos.z + BOSS_CORE_Z)
                 } else {
-                    Vec3 {
-                        x: part * BOSS_TURRET_X,
-                        y: BOSS_TURRET_Y,
-                        z: game.bosses[0].pos.z + BOSS_TURRET_Z,
-                    }
+                    Vec3::new(
+                        part as f32 * BOSS_TURRET_X,
+                        BOSS_TURRET_Y,
+                        game.bosses[0].pos.z + BOSS_TURRET_Z,
+                    )
                 };
                 shoot(&mut game, &bank, pos, kind, damage);
-                assert_eq!(game.bosses[0].flash, 21, "stage {stage}, part {part}");
+                assert_eq!(game.bosses[0].flash, 21.0, "stage {stage}, part {part}");
                 assert_eq!(
                     if part == 0 {
                         game.bosses[0].core
@@ -145,29 +141,25 @@ fn every_boss_flashes_from_turret_and_exposed_core_damage_only() {
                 game.prepare_damage_feedback_frame();
                 shoot(&mut game, &bank, pos, kind, damage);
                 assert_eq!(
-                    game.bosses[0].flash, 20,
+                    game.bosses[0].flash, 20.0,
                     "repeated boss damage must not extend the white phase"
                 );
             }
 
             let mut game = running_at(stage);
             game.boss_started = true;
-            game.bosses[0].pos.z = 680;
-            let core = Vec3 {
-                x: 0,
-                y: 0,
-                z: game.bosses[0].pos.z + BOSS_CORE_Z,
-            };
+            game.bosses[0].pos.z = 680.0;
+            let core = Vec3::new(0.0, 0.0, game.bosses[0].pos.z + BOSS_CORE_Z);
             shoot(&mut game, &bank, core, kind, damage);
             assert_eq!(
                 (game.bosses[0].core, game.bosses[0].flash),
-                (BOSS_CORE_HP, 0)
+                (BOSS_CORE_HP, 0.0)
             );
-            game.bosses[0].flash = 3;
+            game.bosses[0].flash = 3.0;
             shoot(&mut game, &bank, core, kind, damage);
             assert_eq!(
                 (game.bosses[0].core, game.bosses[0].flash),
-                (BOSS_CORE_HP, 3)
+                (BOSS_CORE_HP, 3.0)
             );
         }
     }
@@ -186,21 +178,21 @@ fn boss_bomb_flash_preserves_shielding_and_immediate_destruction() {
             (game.bosses[0].left, game.bosses[0].right, game.bosses[0].core),
             (0, 0, BOSS_CORE_HP)
         );
-        assert_eq!(game.bosses[0].flash, 21);
-        game.bosses[0].flash = 2;
+        assert_eq!(game.bosses[0].flash, 21.0);
+        game.bosses[0].flash = 2.0;
         game.bomb(&bank);
         assert_eq!(
             (game.bosses[0].core, game.bosses[0].flash),
-            (BOSS_CORE_HP - 8, 2)
+            (BOSS_CORE_HP - 8, 2.0)
         );
         game.bosses[0].core = 8;
         game.bomb(&bank);
         assert_eq!(game.boss_defeated, stage != 17);
         assert_eq!(game.score, if stage == 17 { 0 } else { units(5000) });
-        assert!(game.explosions.iter().any(|effect| effect.ticks > 0));
+        assert!(game.explosions.iter().any(|effect| effect.ticks > 0.0));
         game.explosions = [Explosion::EMPTY; 6];
         if stage == 17 {
-            assert_eq!((game.boss_phase, game.boss_split_ticks), (1, 50));
+            assert_eq!((game.boss_phase, game.boss_split_ticks), (1, 50.0));
             assert!(!capture(&game, &bank, 200).is_empty());
         } else { assert!(capture(&game, &bank, 200).is_empty()); }
     }
@@ -213,12 +205,12 @@ fn projectile_and_control_bomb_hits_start_ten_full_white_ticks_at_the_first_fram
     let segment = Segment::new(&bytes).unwrap();
     for bomb in [false, true] {
         let mut game = running_at(0);
-        game.actors[0] = target(assets::FIGHTER, 0, 520);
+        game.actors[0] = target(assets::FIGHTER, 0.0, 520.0);
         if bomb {
             game.controls.flags |= BOMB_PENDING;
         } else {
             game.shots[0] = Shot {
-                pos: Vec3 { x: 0, y: 0, z: 480 },
+                pos: Vec3::new(0.0, 0.0, 480.0),
                 kind: 1,
                 damage: 1,
                 ..Shot::EMPTY
@@ -226,21 +218,21 @@ fn projectile_and_control_bomb_hits_start_ten_full_white_ticks_at_the_first_fram
         }
         game.tick(&segment, &bank);
         assert_eq!(
-            game.actor_hit_flash_ticks[0], 21,
+            game.actor_hit_flash_ticks[0], 21.0,
             "new damage must receive the full duration"
         );
         assert_eq!(game.actors[0].hp, if bomb { 12 } else { 19 });
         game.prepare_damage_feedback_frame();
-        assert_eq!(game.actor_hit_flash_ticks[0], 20);
+        assert_eq!(game.actor_hit_flash_ticks[0], 20.0);
         for remaining in (10..20).rev() {
             game.tick(&segment, &bank);
             game.prepare_damage_feedback_frame();
-            assert_eq!(game.actor_hit_flash_ticks[0], remaining);
+            assert_eq!(game.actor_hit_flash_ticks[0], remaining as f32);
         }
         for remaining in (0..10).rev() {
             game.tick(&segment, &bank);
             game.prepare_damage_feedback_frame();
-            assert_eq!(game.actor_hit_flash_ticks[0], remaining);
+            assert_eq!(game.actor_hit_flash_ticks[0], remaining as f32);
         }
     }
 }
@@ -249,7 +241,7 @@ fn projectile_and_control_bomb_hits_start_ten_full_white_ticks_at_the_first_fram
 fn sustained_actor_damage_alternates_white_and_normal_without_extending_or_queueing() {
     let bank = test_bank(0);
     let mut game = running_at(0);
-    game.actors[0] = target(assets::FIGHTER, 0, 520);
+    game.actors[0] = target(assets::FIGHTER, 0.0, 520.0);
     game.actors[0].hp = 200;
     let pos = actor_center_sim(&game.actors[0], &bank);
     let normal = capture(&game, &bank, 200);
@@ -258,13 +250,13 @@ fn sustained_actor_damage_alternates_white_and_normal_without_extending_or_queue
         shoot(&mut game, &bank, pos, 1, 1);
         shoot(&mut game, &bank, pos, 1, 1);
         assert_eq!(game.actors[0].hp, start_hp - 2);
-        assert_eq!(game.actor_hit_flash_ticks[0], 21);
+        assert_eq!(game.actor_hit_flash_ticks[0], 21.0);
         game.prepare_damage_feedback_frame();
         assert_white_geometry(&normal, &capture(&game, &bank, 200));
         for elapsed in 1..=20 {
             shoot(&mut game, &bank, pos, 1, 1);
-            next_feedback_frame(&mut game, 1);
-            assert_eq!(game.actor_hit_flash_ticks[0], 20 - elapsed);
+            next_feedback_frame(&mut game, 1.0);
+            assert_eq!(game.actor_hit_flash_ticks[0], (20 - elapsed) as f32);
             if elapsed < 10 {
                 assert_white_geometry(&normal, &capture(&game, &bank, 200));
             } else {
@@ -272,9 +264,9 @@ fn sustained_actor_damage_alternates_white_and_normal_without_extending_or_queue
             }
         }
         assert_eq!(game.actors[0].hp, start_hp - 22);
-        next_feedback_frame(&mut game, 1);
+        next_feedback_frame(&mut game, 1.0);
         assert_eq!(
-            game.actor_hit_flash_ticks[0], 0,
+            game.actor_hit_flash_ticks[0], 0.0,
             "cycle {cycle}: no queued flash"
         );
         assert_eq!(capture(&game, &bank, 200), normal);
@@ -287,15 +279,11 @@ fn sustained_boss_damage_alternates_and_other_parts_cannot_bypass_recovery() {
         let bank = test_bank(stage);
         let mut game = running_at(stage);
         game.boss_started = true;
-        game.bosses[0].pos.z = 680;
+        game.bosses[0].pos.z = 680.0;
         game.bosses[0].left = 100;
         game.bosses[0].right = 100;
         let normal = capture(&game, &bank, 300);
-        let left = Vec3 {
-            x: -BOSS_TURRET_X,
-            y: BOSS_TURRET_Y,
-            z: game.bosses[0].pos.z + BOSS_TURRET_Z,
-        };
+        let left = Vec3::new(-BOSS_TURRET_X, BOSS_TURRET_Y, game.bosses[0].pos.z + BOSS_TURRET_Z);
         let right = Vec3 {
             x: BOSS_TURRET_X,
             ..left
@@ -311,8 +299,8 @@ fn sustained_boss_damage_alternates_and_other_parts_cannot_bypass_recovery() {
                 1,
                 1,
             );
-            next_feedback_frame(&mut game, 1);
-            assert_eq!(game.bosses[0].flash, 20 - elapsed, "stage {stage}");
+            next_feedback_frame(&mut game, 1.0);
+            assert_eq!(game.bosses[0].flash, (20 - elapsed) as f32, "stage {stage}");
             if elapsed < 10 {
                 assert_white_geometry(&normal, &capture(&game, &bank, 300));
             } else {
@@ -320,13 +308,13 @@ fn sustained_boss_damage_alternates_and_other_parts_cannot_bypass_recovery() {
             }
         }
         assert_eq!((game.bosses[0].left, game.bosses[0].right), (89, 90));
-        next_feedback_frame(&mut game, 1);
+        next_feedback_frame(&mut game, 1.0);
         assert_eq!(
-            game.bosses[0].flash, 0,
+            game.bosses[0].flash, 0.0,
             "hits during recovery must not queue"
         );
         shoot(&mut game, &bank, right, 1, 1);
-        assert_eq!(game.bosses[0].flash, 21);
+        assert_eq!(game.bosses[0].flash, 21.0);
         game.prepare_damage_feedback_frame();
         assert_white_geometry(&normal, &capture(&game, &bank, 300));
     }
@@ -336,21 +324,21 @@ fn sustained_boss_damage_alternates_and_other_parts_cannot_bypass_recovery() {
 fn actor_slots_and_boss_feedback_advance_independently() {
     let bank = test_bank(0);
     let mut game = running_at(0);
-    game.actor_hit_flash_ticks = [0, 1, 5, 10, 11, 15, 20, 21, 0, 8, 18, 21];
-    game.bosses[0].flash = 14;
-    next_feedback_frame(&mut game, 4);
+    game.actor_hit_flash_ticks = [0.0, 1.0, 5.0, 10.0, 11.0, 15.0, 20.0, 21.0, 0.0, 8.0, 18.0, 21.0];
+    game.bosses[0].flash = 14.0;
+    next_feedback_frame(&mut game, 4.0);
     assert_eq!(
         game.actor_hit_flash_ticks,
-        [0, 0, 1, 6, 10, 11, 16, 20, 0, 4, 14, 20]
+        [0.0, 0.0, 1.0, 6.0, 10.0, 11.0, 16.0, 20.0, 0.0, 4.0, 14.0, 20.0]
     );
-    assert_eq!(game.bosses[0].flash, 10);
-    game.actors[0] = target(assets::FIGHTER, 0, 520);
+    assert_eq!(game.bosses[0].flash, 10.0);
+    game.actors[0] = target(assets::FIGHTER, 0.0, 520.0);
     let pos = actor_center_sim(&game.actors[0], &bank);
     let previous = game.actor_hit_flash_ticks;
     shoot(&mut game, &bank, pos, 1, 1);
-    assert_eq!(game.actor_hit_flash_ticks[0], 21);
+    assert_eq!(game.actor_hit_flash_ticks[0], 21.0);
     assert_eq!(game.actor_hit_flash_ticks[1..], previous[1..]);
-    assert_eq!(game.bosses[0].flash, 10);
+    assert_eq!(game.bosses[0].flash, 10.0);
 }
 
 #[test]
@@ -359,42 +347,42 @@ fn simulation_catch_up_cannot_skip_white_or_normal_frames() {
     let bytes = empty_segment(0);
     let segment = Segment::new(&bytes).unwrap();
     let mut game = running_at(0);
-    game.actors[0] = target(assets::FIGHTER, 0, 1500);
+    game.actors[0] = target(assets::FIGHTER, 0.0, 1500.0);
     game.actors[0].hp = 100;
     game.damage_actor(0, 1);
     for _ in 0..30 {
         game.tick(&segment, &bank);
     }
     assert_eq!(
-        game.actor_hit_flash_ticks[0], 21,
+        game.actor_hit_flash_ticks[0], 21.0,
         "simulation cannot consume unseen feedback"
     );
     game.prepare_damage_feedback_frame();
-    assert_eq!(game.actor_hit_flash_ticks[0], 20);
+    assert_eq!(game.actor_hit_flash_ticks[0], 20.0);
     game.damage_actor(0, 1);
-    next_feedback_frame(&mut game, 1000);
+    next_feedback_frame(&mut game, 1000.0);
     assert_eq!(
-        game.actor_hit_flash_ticks[0], 10,
+        game.actor_hit_flash_ticks[0], 10.0,
         "a long frame must show normal colors"
     );
     let normal = capture(&game, &bank, 200);
     assert!(!normal.is_empty());
     game.damage_actor(0, 1);
-    assert_eq!(game.actor_hit_flash_ticks[0], 10);
+    assert_eq!(game.actor_hit_flash_ticks[0], 10.0);
     assert_eq!(capture(&game, &bank, 200), normal);
-    next_feedback_frame(&mut game, 9);
+    next_feedback_frame(&mut game, 9.0);
     assert_eq!(
-        game.actor_hit_flash_ticks[0], 1,
+        game.actor_hit_flash_ticks[0], 1.0,
         "discard excess time at the white boundary"
     );
     game.damage_actor(0, 1);
-    next_feedback_frame(&mut game, 1000);
-    assert_eq!(game.actor_hit_flash_ticks[0], 0);
+    next_feedback_frame(&mut game, 1000.0);
+    assert_eq!(game.actor_hit_flash_ticks[0], 0.0);
     assert_eq!(capture(&game, &bank, 200), normal);
     game.damage_actor(0, 1);
-    next_feedback_frame(&mut game, 1000);
+    next_feedback_frame(&mut game, 1000.0);
     assert_eq!(
-        game.actor_hit_flash_ticks[0], 20,
+        game.actor_hit_flash_ticks[0], 20.0,
         "a new flash also gets its full duration"
     );
     assert_white_geometry(&normal, &capture(&game, &bank, 200));
@@ -403,45 +391,45 @@ fn simulation_catch_up_cannot_skip_white_or_normal_frames() {
 #[test]
 fn feedback_clock_handles_tick_wrap_and_stays_still_during_pause() {
     let mut game = running_at(0);
-    game.ticks = u16::MAX - 4;
+    game.ticks = CLOCK_PERIOD - 5.0;
     game.prepare_damage_feedback_frame();
-    game.actor_hit_flash_ticks[0] = 21;
-    game.bosses[0].flash = 21;
+    game.actor_hit_flash_ticks[0] = 21.0;
+    game.bosses[0].flash = 21.0;
     game.prepare_damage_feedback_frame();
     assert_eq!(
         (game.actor_hit_flash_ticks[0], game.bosses[0].flash),
-        (20, 20)
+        (20.0, 20.0)
     );
     for ms in [1000, 1200, 1600] {
         game.sample_paused_input(0, ms);
         game.prepare_damage_feedback_frame();
         assert_eq!(
             (game.actor_hit_flash_ticks[0], game.bosses[0].flash),
-            (20, 20)
+            (20.0, 20.0)
         );
     }
-    next_feedback_frame(&mut game, 8);
-    assert_eq!(game.ticks, 3);
+    next_feedback_frame(&mut game, 8.0);
+    assert_eq!(game.ticks, 3.0);
     assert_eq!(
         (game.actor_hit_flash_ticks[0], game.bosses[0].flash),
-        (12, 12)
+        (12.0, 12.0)
     );
-    next_feedback_frame(&mut game, 2);
+    next_feedback_frame(&mut game, 2.0);
     assert_eq!(
         (game.actor_hit_flash_ticks[0], game.bosses[0].flash),
-        (10, 10)
+        (10.0, 10.0)
     );
     for _ in 0..3 {
         game.prepare_damage_feedback_frame();
         assert_eq!(
             (game.actor_hit_flash_ticks[0], game.bosses[0].flash),
-            (10, 10)
+            (10.0, 10.0)
         );
     }
-    next_feedback_frame(&mut game, 10);
+    next_feedback_frame(&mut game, 10.0);
     assert_eq!(
         (game.actor_hit_flash_ticks[0], game.bosses[0].flash),
-        (0, 0)
+        (0.0, 0.0)
     );
 }
 
@@ -449,44 +437,44 @@ fn feedback_clock_handles_tick_wrap_and_stays_still_during_pause() {
 fn flashes_clear_on_slot_reuse_respawn_run_reset_and_stage_transition() {
     let bank = test_bank(0);
     let mut game = running_at(0);
-    game.ticks = 300;
-    game.damage_feedback_tick = 296;
-    game.actor_hit_flash_ticks[0] = 20;
-    game.actor_hit_flash_ticks[1] = 6;
+    game.ticks = 300.0;
+    game.damage_feedback_tick = 296.0;
+    game.actor_hit_flash_ticks[0] = 20.0;
+    game.actor_hit_flash_ticks[1] = 6.0;
     game.spawn_actor(
         Spawn {
             kind: assets::FIGHTER,
             ..Spawn::default()
         },
-        0,
+        0.0,
         &bank,
     );
     assert_eq!(
         (game.actor_hit_flash_ticks[0], game.actor_hit_flash_ticks[1]),
-        (0, 6)
+        (0.0, 6.0)
     );
     assert_eq!(
-        game.damage_feedback_tick, 296,
+        game.damage_feedback_tick, 296.0,
         "slot reuse must not reset the shared clock"
     );
     for reset in [Game::respawn, Game::reset_run, Game::reset_in_place] {
-        game.actor_hit_flash_ticks = [20; ACTORS];
-        game.bosses[0].flash = 20;
-        game.ticks = 400;
-        game.damage_feedback_tick = 350;
+        game.actor_hit_flash_ticks = [20.0; ACTORS];
+        game.bosses[0].flash = 20.0;
+        game.ticks = 400.0;
+        game.damage_feedback_tick = 350.0;
         reset(&mut game);
-        assert_eq!(game.actor_hit_flash_ticks, [0; ACTORS]);
-        assert_eq!(game.bosses[0].flash, 0);
+        assert_eq!(game.actor_hit_flash_ticks, [0.0; ACTORS]);
+        assert_eq!(game.bosses[0].flash, 0.0);
         assert_eq!(game.damage_feedback_tick, game.ticks);
     }
-    game.reset_scene(Mode::Playing, 0, SECTION_TICKS - 1);
-    game.actor_hit_flash_ticks[0] = 20;
-    game.bosses[0].flash = 20;
+    game.reset_scene(Mode::Playing, 0, SECTION_TICKS - 1.0);
+    game.actor_hit_flash_ticks[0] = 20.0;
+    game.bosses[0].flash = 20.0;
     let bytes = empty_segment(0);
     game.tick(&Segment::new(&bytes).unwrap(), &bank);
     assert_eq!(game.mode, Mode::Transition);
-    assert_eq!(game.actor_hit_flash_ticks, [0; ACTORS]);
-    assert_eq!(game.bosses[0].flash, 0);
+    assert_eq!(game.actor_hit_flash_ticks, [0.0; ACTORS]);
+    assert_eq!(game.bosses[0].flash, 0.0);
     assert_eq!(game.damage_feedback_tick, game.ticks);
 }
 
@@ -505,7 +493,7 @@ fn capture(game: &Game, bank: &AssetBank<'_>, limit: u16) -> std::vec::Vec<Trian
         sink: &mut capture,
         count: 0,
         limit,
-        camera_y: 17,
+        camera_y: 17.0,
         color_override: 0,
         extra_flags: 0,
     };
@@ -534,16 +522,16 @@ fn enemy_meshes_and_proxies_only_change_the_damaged_targets_colors() {
     for stage in [0, 1, 2, 5, 8, 12] {
         let bank = test_bank(stage);
         for kind in (1..=bank.enemy_count()).chain([assets::ROCK]) {
-            for (z, limit) in [(700, 200), (1800, 200), (700, 4)] {
+            for (z, limit) in [(700.0, 200), (1800.0, 200), (700.0, 4)] {
                 let mut game = running_at(stage);
-                game.actors[0] = target(kind, -200, z);
+                game.actors[0] = target(kind, -200.0, z);
                 if kind == assets::ROCK {
                     game.actors[0].flags = assets::SMALL_DEBRIS;
                 }
                 let normal_target = capture(&game, &bank, limit);
-                game.actors[1] = target(assets::FIGHTER, 200, z);
+                game.actors[1] = target(assets::FIGHTER, 200.0, z);
                 let normal = capture(&game, &bank, limit);
-                game.actor_hit_flash_ticks[0] = 21;
+                game.actor_hit_flash_ticks[0] = 21.0;
                 game.prepare_damage_feedback_frame();
                 let flashed = capture(&game, &bank, limit);
                 assert_white_geometry(
@@ -554,11 +542,11 @@ fn enemy_meshes_and_proxies_only_change_the_damaged_targets_colors() {
                     &normal[normal_target.len()..],
                     &flashed[normal_target.len()..]
                 );
-                next_feedback_frame(&mut game, 10);
-                assert_eq!(game.actor_hit_flash_ticks[0], 10);
+                next_feedback_frame(&mut game, 10.0);
+                assert_eq!(game.actor_hit_flash_ticks[0], 10.0);
                 assert_eq!(capture(&game, &bank, limit), normal);
-                next_feedback_frame(&mut game, 10);
-                assert_eq!(game.actor_hit_flash_ticks[0], 0);
+                next_feedback_frame(&mut game, 10.0);
+                assert_eq!(game.actor_hit_flash_ticks[0], 0.0);
                 assert_eq!(capture(&game, &bank, limit), normal);
             }
         }
@@ -572,33 +560,33 @@ fn whole_boss_mesh_turrets_and_exposed_core_flash_without_recoloring_other_objec
         for (left, right) in [(40, 40), (0, 40), (40, 0), (0, 0)] {
             let mut game = running_at(stage);
             game.boss_started = true;
-            game.bosses[0].pos.z = 680;
+            game.bosses[0].pos.z = 680.0;
             game.bosses[0].left = left;
             game.bosses[0].right = right;
             let boss_count = capture(&game, &bank, 300).len();
             game.shots[0] = Shot {
                 kind: 1,
                 damage: 1,
-                pos: Vec3 { x: 0, y: 0, z: 300 },
+                pos: Vec3::new(0.0, 0.0, 300.0),
                 ..Shot::EMPTY
             };
-            game.actors[0] = target(assets::FIGHTER, 200, 700);
+            game.actors[0] = target(assets::FIGHTER, 200.0, 700.0);
             let normal = capture(&game, &bank, 300);
-            game.bosses[0].flash = 21;
+            game.bosses[0].flash = 21.0;
             game.prepare_damage_feedback_frame();
             let flashed = capture(&game, &bank, 300);
             assert_white_geometry(&normal[..boss_count], &flashed[..boss_count]);
             assert_eq!(&normal[boss_count..], &flashed[boss_count..]);
-            next_feedback_frame(&mut game, 10);
-            assert_eq!(game.bosses[0].flash, 10);
+            next_feedback_frame(&mut game, 10.0);
+            assert_eq!(game.bosses[0].flash, 10.0);
             let recovering = capture(&game, &bank, 300);
             // The exposed core animates its normal palette with simulation time.
             // Compare recovery against an idle boss at the same instant.
-            game.bosses[0].flash = 0;
+            game.bosses[0].flash = 0.0;
             assert_eq!(recovering, capture(&game, &bank, 300));
-            game.bosses[0].flash = 10;
-            next_feedback_frame(&mut game, 10);
-            assert_eq!(game.bosses[0].flash, 0);
+            game.bosses[0].flash = 10.0;
+            next_feedback_frame(&mut game, 10.0);
+            assert_eq!(game.bosses[0].flash, 0.0);
             assert_eq!(capture(&game, &bank, 300), normal);
         }
     }

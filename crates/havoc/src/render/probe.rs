@@ -1,4 +1,4 @@
-//! Exact, allocation-free samples of the player's prepared raster coverage.
+//! Samples of the player's prepared raster coverage at up to three pixels.
 use super::{RasterHead, RasterTail};
 
 /// At most three points: the next aim and the active/pending prior sprite.
@@ -57,81 +57,54 @@ impl PlayerPixelProbe {
             if y < tail.top || y >= tail.bottom {
                 continue;
             }
-            let long = advance(head.long_x, head.long_step, y - tail.top);
-            let short = if y < tail.middle {
-                advance(head.short_x, head.short_step, y - tail.top)
-            } else {
-                advance(tail.lower_x, tail.lower_step, y - tail.middle)
-            };
-            let (left, right) = if tail.color_flags & 16 != 0 {
-                (long, short)
-            } else {
-                (short, long)
-            };
-            // The target preparation pre-biases positions; host heads are raw.
-            let bias = if false { 0 } else { 32767 };
-            let first = left.wrapping_add(bias) >> 16;
-            let end = right.wrapping_add(bias) >> 16;
-            // x is in bounds, so comparing unclamped endpoints is equivalent.
-            if first <= x as i32 && (x as i32) < end {
+            let (left, right) = super::row_span(head, tail, y);
+            // The span rule of `raster_rows`: the pixel's centre lies in [left, right).
+            let centre = x as f32 + 0.5;
+            if left <= centre && centre < right {
                 self.covered |= self.aliases[i];
             }
         }
     }
 }
 
-/// Exact signed Q16 step times a byte row offset. Bounded eight-bit work;
-/// avoids the target's general 32x32 multiply and does not alter raster heads.
-#[inline(never)]
-fn advance(mut start: i32, mut step: i32, mut rows: u8) -> i32 {
-    while rows != 0 {
-        if rows & 1 != 0 {
-            start = start.wrapping_add(step);
-        }
-        rows >>= 1;
-        step = step.wrapping_shl(1);
-    }
-    start
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{prepare_triangle, raster_rows, seek_row, Renderer, Triangle, BAND_PIXELS};
+    use crate::render::{prepare_triangle, raster_rows, Renderer, Triangle, BAND_PIXELS};
     use crate::{GeometrySink, Vec3};
 
     #[test]
     fn probes_match_actual_spans_at_every_edge_and_middle_row() {
         let fixtures = [
-            ([20, 100, 35], [30, 60, 90]),
-            ([20, 100, 35], [30, 30, 90]),
-            ([20, 100, 35], [30, 90, 90]),
-            ([-15, 180, 50], [-12, 11, 210]),
-            ([0, 160, 159], [0, 1, 200]),
-            ([79, 80, 81], [100, 199, 100]),
-            ([20, 21, 23], [100, 99, 98]),
+            ([20.0, 100.0, 35.0], [30.0, 60.0, 90.0]),
+            ([20.0, 100.0, 35.0], [30.0, 30.0, 90.0]),
+            ([20.0, 100.0, 35.0], [30.0, 90.0, 90.0]),
+            ([-15.0, 180.0, 50.0], [-12.0, 11.0, 210.0]),
+            ([0.0, 160.0, 159.0], [0.0, 1.0, 200.0]),
+            ([79.0, 80.0, 81.0], [100.0, 199.0, 100.0]),
+            ([20.0, 21.0, 23.0], [100.0, 99.0, 98.0]),
+            ([20.3, 100.7, 35.5], [30.25, 60.6, 90.9]),
+            ([-3.75, 140.2, 61.1], [7.5, 18.3, 133.3]),
         ];
         for (mut x, mut y) in fixtures {
-            let area = (x[1] - x[0]) as i32 * (y[2] - y[0]) as i32
-                - (y[1] - y[0]) as i32 * (x[2] - x[0]) as i32;
-            if area == 0 {
+            let area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+            if area == 0.0 {
                 continue;
             }
-            if area < 0 {
+            if area < 0.0 {
                 x.swap(1, 2);
                 y.swap(1, 2);
             }
             let triangle = Triangle {
                 x,
                 y,
-                depth: 180,
+                depth: 180.0,
                 color: 0,
                 reserved: crate::PLAYER_GEOMETRY,
             };
             let (head, tail) = prepare_triangle(&triangle);
             for band in 0..25 {
                 let (mut walked, _) = prepare_triangle(&triangle);
-                seek_row(&mut walked, &tail, band * 8);
                 let mut pixels = [false; BAND_PIXELS];
                 raster_rows(&mut walked, &tail, band * 8, |row, first, end, _| {
                     pixels[row * 160 + first..row * 160 + end].fill(true);
@@ -159,9 +132,9 @@ mod tests {
     #[test]
     fn duplicate_points_alias_results_and_outside_points_do_not_hit() {
         let triangle = Triangle {
-            x: [0, 160, 0],
-            y: [0, 0, 200],
-            depth: 180,
+            x: [0.0, 160.0, 0.0],
+            y: [0.0, 0.0, 200.0],
+            depth: 180.0,
             color: 0,
             reserved: crate::PLAYER_GEOMETRY,
         };
@@ -179,9 +152,9 @@ mod tests {
     fn player_identity_survives_sorting_but_rolled_back_and_unrelated_faces_do_not_occlude() {
         let mut renderer = Renderer::new();
         let points = [
-            Vec3 { x: -50, y: 50, z: 180 },
-            Vec3 { x: 50, y: 50, z: 180 },
-            Vec3 { x: 0, y: -50, z: 180 },
+            Vec3::new(-50.0, 50.0, 180.0),
+            Vec3::new(50.0, 50.0, 180.0),
+            Vec3::new(0.0, -50.0, 180.0),
         ];
         let aim = Some((80, 100));
         // Backface winding for camera coordinates is clockwise after projection.

@@ -27,11 +27,11 @@ fn tick(game: &mut Game) {
 fn title_story_toggle_changes_only_selection_and_menu_activity() {
     fn title() -> Game {
         let mut game = Game::new();
-        game.menu_ticks = ATTRACT_TICKS - 1;
+        game.menu_ticks = ATTRACT_TICKS - 1.0;
         game.menu_music_track = crate::digital::Track::GalacticDash as u8;
         game.controls.now = 12_345;
         game.controls.flags |= FIRE_ARMED;
-        game.player.x = 37;
+        game.player.x = 37.0;
         game.score = 987;
         game.encounter_seed = 91;
         game
@@ -65,7 +65,7 @@ fn story_toggle_is_ignored_in_every_non_title_mode() {
                 let mut expected = select_story(selected);
                 for value in [&mut game, &mut expected] {
                     value.mode = mode;
-                    value.menu_ticks = 127;
+                    value.menu_ticks = 127.0;
                     value.menu_activity = activity;
                     value.lives = 2;
                     value.controls.bits = FIRE | LEFT;
@@ -107,7 +107,7 @@ fn held_fire_does_not_start_a_run_when_story_selection_changes() {
     game.toggle_story_mode();
     tick(&mut game);
     assert_eq!(game.mode, Mode::Title);
-    assert_eq!(game.menu_ticks, 0);
+    assert_eq!(game.menu_ticks, 0.0);
     assert!(game.story_mode);
     sample(&mut game, 0, 40);
     sample(&mut game, FIRE, 60);
@@ -119,12 +119,12 @@ fn held_fire_does_not_start_a_run_when_story_selection_changes() {
 #[test]
 fn toggling_resets_title_inactivity_and_selection_survives_the_attract_tour() {
     let mut game = Game::new();
-    game.menu_ticks = ATTRACT_TICKS - 1;
+    game.menu_ticks = ATTRACT_TICKS - 1.0;
     game.toggle_story_mode();
     tick(&mut game);
-    assert_eq!((game.mode, game.menu_ticks), (Mode::Title, 0));
+    assert_eq!((game.mode, game.menu_ticks), (Mode::Title, 0.0));
     assert!(!game.menu_activity);
-    for _ in 0..ATTRACT_TICKS - 1 {
+    for _ in 0..ATTRACT_TICKS as u32 - 1 {
         tick(&mut game);
     }
     assert_eq!(game.mode, Mode::Title);
@@ -132,12 +132,12 @@ fn toggling_resets_title_inactivity_and_selection_survives_the_attract_tour() {
     assert_eq!(game.mode, Mode::Attract);
     assert!(game.story_mode);
     for next in [1, 6, 10, 12, 14, 16] {
-        game.menu_ticks = ATTRACT_TICKS - 1;
+        game.menu_ticks = ATTRACT_TICKS - 1.0;
         tick(&mut game);
         assert_eq!((game.mode, game.stage_id), (Mode::Attract, next));
         assert!(game.story_mode);
     }
-    game.menu_ticks = ATTRACT_TICKS - 1;
+    game.menu_ticks = ATTRACT_TICKS - 1.0;
     tick(&mut game);
     assert_eq!(game.mode, Mode::Title);
     assert!(game.hud().story_mode);
@@ -159,7 +159,7 @@ fn story_selection_survives_scene_resets_but_a_new_game_uses_normal_mode() {
             Mode::Attract,
             Mode::Title,
         ] {
-            game.reset_scene(mode, 7, 1200);
+            game.reset_scene(mode, 7, 1200.0);
             assert_eq!(game.story_mode, selected, "reset to {mode:?}");
             assert_eq!(game.hud().story_mode, selected);
         }
@@ -186,7 +186,7 @@ fn every_boss_checkpoint_rewards_one_life_up_to_the_selected_cap() {
                 let mut game = select_story(selected);
                 game.reset_run();
                 game.stage_id = stage;
-                game.stage_ticks = SECTION_TICKS - 1;
+                game.stage_ticks = SECTION_TICKS - 1.0;
                 game.stage_info = assets::preview_stage_info(stage);
                 game.boss_started = true;
                 game.boss_defeated = true;
@@ -201,7 +201,7 @@ fn every_boss_checkpoint_rewards_one_life_up_to_the_selected_cap() {
                 assert_eq!(game.story_mode, selected);
                 tick(&mut game);
                 assert_eq!(game.lives, rewarded, "reward must not repeat during bridge");
-                game.transition_ticks = TRANSITION_TICKS - 1;
+                game.transition_ticks = TRANSITION_TICKS - 1.0;
                 tick(&mut game);
                 assert_eq!(
                     (game.mode, game.stage_id, game.lives),
@@ -223,8 +223,8 @@ fn every_available_life_decrements_and_checkpoint_respawn_keeps_the_remainder() 
                 game.reset_run();
                 game.stage_id = stage;
                 game.stage_info = assets::preview_stage_info(stage);
-                game.stage_ticks = 1234;
-                game.invulnerability = 0;
+                game.stage_ticks = 1234.0;
+                game.invulnerability = 0.0;
                 game.lives = lives;
                 game.damage_player(100);
                 assert_eq!(game.lives, lives - 1);
@@ -239,7 +239,7 @@ fn every_available_life_decrements_and_checkpoint_respawn_keeps_the_remainder() 
                 }
                 assert_eq!(
                     (game.mode, game.stage_id, game.stage_ticks),
-                    (Mode::Playing, stage, 0)
+                    (Mode::Playing, stage, 0.0)
                 );
                 assert_eq!(
                     game.lives,
@@ -259,10 +259,10 @@ fn game_over_requires_a_fresh_fire_edge_and_restarts_with_the_selected_lives() {
         game.reset_run();
         game.stage_id = 7;
         game.stage_info = assets::preview_stage_info(7);
-        game.stage_ticks = 1234;
+        game.stage_ticks = 1234.0;
         game.score = 2000;
         game.lives = 1;
-        game.invulnerability = 0;
+        game.invulnerability = 0.0;
         sample(&mut game, FIRE, 20);
         game.damage_player(100);
         assert_eq!((game.mode, game.lives), (Mode::GameOver, 0));
@@ -275,7 +275,7 @@ fn game_over_requires_a_fresh_fire_edge_and_restarts_with_the_selected_lives() {
         tick(&mut game);
         assert_eq!(
             (game.mode, game.stage_id, game.stage_ticks),
-            (Mode::Playing, 0, 0)
+            (Mode::Playing, 0, 0.0)
         );
         assert_eq!(game.lives, if selected { 99 } else { 3 });
         assert_eq!((game.score, game.shield, game.bombs), (0, 100, 3));
@@ -290,7 +290,7 @@ fn victory_return_and_the_following_run_preserve_story_selection() {
         game.reset_run();
         game.stage_id = assets::SEGMENT_COUNT - 1;
         game.stage_info = assets::preview_stage_info(game.stage_id);
-        game.stage_ticks = SECTION_TICKS - 1;
+        game.stage_ticks = SECTION_TICKS - 1.0;
         game.boss_started = true;
         game.boss_defeated = true;
         game.bosses[0].left = 0;

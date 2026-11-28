@@ -275,7 +275,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             let stage = game.segment_index() as usize;
             let segment = Segment::new(&segments[stage]).expect("validated at start");
             let bridge = segment.stage_info().bridge_profile;
-            let cues = transition.update(game.transition_progress().map(|(_, tick)| (bridge, tick)));
+            // The crossing's cues are authored on whole rail units.
+            let cues = transition.update(game.transition_progress().map(|(_, tick)| (bridge, tick as u16)));
             let events = std::iter::from_fn(|| game.pop_audio()).collect::<Vec<_>>();
             if let Some(audio) = &mut audio {
                 if cues.cancel {

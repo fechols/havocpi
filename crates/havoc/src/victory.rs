@@ -1,11 +1,12 @@
-//! Fixed-point medal reveal shared by the host and native victory geometry.
+//! The medal reveal after the final victory.
 use crate::{
     assets::{AssetBank, MEDAL},
     emit_mesh, math, GeometrySink, Vec3,
 };
 
-pub const REVEAL_TICKS: u16 = 400;
-pub const FADE_TICKS: u16 = 100;
+/// Beats the medal takes to arrive, and the battlefield to fade before it.
+pub const REVEAL_TICKS: f32 = 400.0;
+pub const FADE_TICKS: f32 = 100.0;
 
 // Five descending VIC-II luminance steps; the final step is complete black.
 // Keep this beside victory code so ordinary gameplay pays no resident cost.
@@ -18,52 +19,35 @@ static FADE: [[u8; 16]; 5] = [
 ];
 
 #[inline(never)]
-pub fn fade_color(color: u8, ticks: u16) -> u8 {
+pub fn fade_color(color: u8, ticks: f32) -> u8 {
     if ticks >= FADE_TICKS {
         0
     } else {
-        FADE[(ticks / 20) as usize][(color & 15) as usize]
+        FADE[(ticks.max(0.0) / 20.0) as usize][(color & 15) as usize]
     }
 }
 
 /// Move a real mesh toward the camera, retaining a safe depth at full size.
-/// The fixed camera and identity mesh scale preserve the geometry cache path.
+/// Angles are authored in 256ths of a turn.
 #[inline(never)]
-pub fn emit(sink: &mut impl GeometrySink, bank: &AssetBank<'_>, ticks: u16, animation: u16) {
-    let remaining = REVEAL_TICKS - ticks.min(REVEAL_TICKS);
-    // remaining × 256 / 400 in 16-bit arithmetic: the same quotient.
-    let remaining_q8 = (remaining * 64 / (REVEAL_TICKS / 4)) as i16;
-    let eased = math::mul_q8(remaining_q8, remaining_q8);
-    let depth = 102 + math::mul_q8(922, eased);
+pub fn emit(sink: &mut impl GeometrySink, bank: &AssetBank<'_>, ticks: f32, animation: f32) {
+    let remaining = (REVEAL_TICKS - ticks.min(REVEAL_TICKS)) / REVEAL_TICKS;
+    let eased = remaining * remaining;
+    let depth = 102.0 + 922.0 * eased;
     let idle = ticks >= REVEAL_TICKS;
-    let phase = (animation >> 2) as u8;
-    let yaw = 6
-        + math::mul_q8(34, eased)
-        + if idle {
-            math::mul_q8(2, math::sin8(phase))
-        } else {
-            0
-        };
-    let pitch = 4
-        + math::mul_q8(8, eased)
-        + if idle {
-            math::mul_q8(2, math::sin8(phase.wrapping_add(64)))
-        } else {
-            0
-        };
-    let roll = -math::mul_q8(10, eased);
+    let phase = math::turns256(animation / 4.0);
+    let sway = |angle: f32| if idle { 2.0 * angle.sin() } else { 0.0 };
+    let yaw = 6.0 + 34.0 * eased + sway(phase);
+    let pitch = 4.0 + 8.0 * eased + sway(phase + math::TURN / 4.0);
+    let roll = -10.0 * eased;
     emit_mesh(
         sink,
         bank,
         MEDAL,
-        Vec3 {
-            x: 0,
-            y: 0,
-            z: depth,
-        },
-        yaw as u8,
-        pitch as u8,
-        roll as u8,
+        Vec3::new(0.0, 0.0, depth),
+        math::turns256(yaw),
+        math::turns256(pitch),
+        math::turns256(roll),
         false,
     );
 }

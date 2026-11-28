@@ -15,15 +15,11 @@ impl Game {
         if self.stage_info.boss_kind == 4 {
             sink.extra_flags |= TERRAIN_CLEAR_GEOMETRY;
         }
-        let shift = if self.boss_phase == 0 {
-            0
-        } else {
-            self.boss_phase + 1
-        };
-        let turret_x = (BOSS_TURRET_X as u8 >> shift) as i16;
-        let turret_y = (BOSS_TURRET_Y as u8 >> shift) as i16;
-        let turret_z = (-BOSS_TURRET_Z as u8 >> shift) as i16;
-        let core_z = (-BOSS_CORE_Z as u8 >> shift) as i16;
+        let divisor = self.boss_divisor();
+        let turret_x = BOSS_TURRET_X / divisor;
+        let turret_y = BOSS_TURRET_Y / divisor;
+        let turret_z = -BOSS_TURRET_Z / divisor;
+        let core_z = -BOSS_CORE_Z / divisor;
         for boss in &self.bosses[..self.boss_count()] {
             if boss.core == 0 {
                 continue;
@@ -35,7 +31,7 @@ impl Game {
             for part in 0..4 {
                 let mut position = boss.pos;
                 let mut mesh = 0;
-                let mut radius = 40u8 >> shift;
+                let mut radius = 40.0 / divisor;
                 let mut color = 3;
                 if part == 0 {
                     mesh = if self.boss_phase == 0 {
@@ -58,13 +54,13 @@ impl Game {
                         continue;
                     }
                     position.z -= core_z;
-                    radius = (22 * assets::BOSS_SCALE) as u8 >> shift;
-                    color = if self.ticks & 8 == 0 { 7 } else { 2 };
+                    radius = (22 * assets::BOSS_SCALE) as f32 / divisor;
+                    color = if (self.ticks as u32) & 8 == 0 { 7 } else { 2 };
                 }
                 if mesh == 0 {
-                    diamond(sink, position, i16::from(radius), color);
+                    diamond(sink, position, radius, color);
                 } else {
-                    emit_mesh(sink, bank, mesh, position, 0, 0, 0, self.boss_phase == 2);
+                    emit_mesh(sink, bank, mesh, position, 0.0, 0.0, 0.0, self.boss_phase == 2);
                 }
             }
             sink.color_override = 0;

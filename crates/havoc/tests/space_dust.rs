@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 fn prepared(ticks: u16) -> SpaceDustFrame {
     let mut frame = SpaceDustFrame::EMPTY;
-    assert!(frame.prepare(12, Mode::Playing, ticks).is_some());
+    assert!(frame.prepare(12, Mode::Playing, f32::from(ticks)).is_some());
     frame
 }
 
@@ -53,7 +53,7 @@ fn space_flight_modes_only_and_crossings_keep_the_same_phase() {
                     mode,
                     Mode::Playing | Mode::Respawning | Mode::Attract | Mode::Transition
                 );
-            let ambient = frame.prepare(stage, mode, 193);
+            let ambient = frame.prepare(stage, mode, 193.0);
             assert_eq!(ambient.is_some(), active, "{stage} {mode:?}");
             if let Some(frame) = ambient {
                 assert_eq!(*frame, expected, "stage/mode changes must not reset motion");
@@ -96,31 +96,32 @@ fn rays_stay_straight_accelerate_and_leave_view_before_respawning() {
     for generation in [0, 1, 31, 127, 255] {
         for index in 0..SPECK_COUNT {
             let (x, y) = prepared(lifetime_tick(index, generation, 128)).positions()[index];
-            let heading = (x as i16 - 80, y as i16 - 100);
-            let mut previous_radius = 0;
+            let heading = (x - 80.0, y - 100.0);
+            let mut previous_radius = 0.0;
             let mut saw_offscreen = false;
             for phase in 0..=255u8 {
                 let ticks = lifetime_tick(index, generation, phase);
                 let (x, y) = prepared(ticks).positions()[index];
-                if y == 255 {
+                if y == 255.0 {
                     saw_offscreen = true;
                     continue;
                 }
                 assert!(!saw_offscreen, "ray reentered before its phase wrapped");
-                assert!(x < 160 && y < 200);
-                let displacement = (x as i16 - 80, y as i16 - 100);
+                assert!(x < 160.0 && y < 200.0);
+                let displacement = (x - 80.0, y - 100.0);
                 let radius = displacement.0.abs().max(displacement.1.abs());
-                let expected_radius = (phase as u16 * phase as u16 / 512) as i16;
-                assert_eq!(radius, expected_radius, "quadratic acceleration at {ticks}");
+                // The rail is continuous now: the radius is exactly phase² / 512.
+                let expected_radius = f32::from(phase) * f32::from(phase) / 512.0;
+                havoc::assert_near!(radius, expected_radius, 1e-3, "quadratic acceleration at {ticks}");
                 assert!(radius >= previous_radius);
                 previous_radius = radius;
-                // Quarter-radius rounding moves a coordinate by at most 3/4 pixel.
+                // Positions are exact now, so the ray stays exactly straight.
                 // Changing a live particle's heading fails this comparison.
                 for (actual, direction) in
                     [(displacement.0, heading.0), (displacement.1, heading.1)]
                 {
                     assert!(
-                        (actual * 32 - direction * radius).abs() <= 24,
+                        (actual * 32.0 - direction * radius).abs() <= 1e-2,
                         "particle {index} changed ray at tick {ticks}"
                     );
                 }
@@ -130,7 +131,7 @@ fn rays_stay_straight_accelerate_and_leave_view_before_respawning() {
                 "every ray must leave the viewport before resetting"
             );
             let origin = prepared(lifetime_tick(index, generation, 0));
-            assert_eq!(origin.positions()[index], (80, 100));
+            assert_eq!(origin.positions()[index], (80.0, 100.0));
         }
     }
 }
@@ -157,11 +158,11 @@ fn skipped_ticks_clock_rollover_and_call_history_do_not_change_positions() {
     for tick in ticks.into_iter().chain(ticks.into_iter().rev()) {
         let expected = prepared(tick);
         for mode in [Mode::Playing, Mode::Transition, Mode::Respawning] {
-            assert_eq!(frame.prepare(17, mode, tick), Some(&expected));
+            assert_eq!(frame.prepare(17, mode, f32::from(tick)), Some(&expected));
         }
-        assert!(frame.prepare(11, Mode::Playing, tick).is_none());
-        assert!(frame.prepare(12, Mode::Title, tick).is_none());
-        assert_eq!(frame.prepare(12, Mode::Attract, tick), Some(&expected));
+        assert!(frame.prepare(11, Mode::Playing, f32::from(tick)).is_none());
+        assert!(frame.prepare(12, Mode::Title, f32::from(tick)).is_none());
+        assert_eq!(frame.prepare(12, Mode::Attract, f32::from(tick)), Some(&expected));
     }
 }
 
@@ -178,7 +179,7 @@ fn each_visible_speck_is_one_dark_gray_pixel_with_no_trail() {
         let expected: BTreeSet<_> = frame
             .positions()
             .iter()
-            .filter(|&&(_, y)| y < 200)
+            .filter(|&&(_, y)| y < 200.0)
             .map(|&(x, y)| y as usize * 160 + x as usize)
             .collect();
         let pixels = raster(&renderer, Some(&frame));
@@ -212,7 +213,7 @@ fn packed_vic_frames_preserve_single_gray_specks_without_double_buffer_trails() 
         let expected: BTreeSet<_> = frame
             .positions()
             .iter()
-            .filter(|&&(_, y)| y < 200)
+            .filter(|&&(_, y)| y < 200.0)
             .map(|&(x, y)| y as usize * 160 + x as usize)
             .collect();
         let back = frame_number & 1;
@@ -263,9 +264,9 @@ fn packed_vic_frames_preserve_single_gray_specks_without_double_buffer_trails() 
 }
 
 fn rectangle(renderer: &mut Renderer, color: u8) {
-    let v = |x, y| Vec3 { x, y, z: 128 };
-    renderer.triangle(v(-32, -32), v(-32, 32), v(32, 32), color, 0);
-    renderer.triangle(v(-32, -32), v(32, 32), v(32, -32), color, 0);
+    let v = |x, y| Vec3::new(x, y, 128.0);
+    renderer.triangle(v(-32.0, -32.0), v(-32.0, 32.0), v(32.0, 32.0), color, 0);
+    renderer.triangle(v(-32.0, -32.0), v(32.0, 32.0), v(32.0, -32.0), color, 0);
     renderer.finish();
 }
 
@@ -351,7 +352,7 @@ fn gui_strip_replaces_dust_with_opaque_level_text() {
     let mut checked = false;
     for ticks in rendering_ticks() {
         let dust = prepared(ticks);
-        if let Some(&(x, y)) = dust.positions().iter().find(|&&(_, y)| y < 8) {
+        if let Some(&(x, y)) = dust.positions().iter().find(|&&(_, y)| y < 8.0) {
             let mut pixels = [0; BAND_PIXELS];
             renderer.render_band_with_ambient(0, &mut pixels, Some(&dust));
             assert_eq!(pixels[y as usize * 160 + x as usize], COLOR);
@@ -375,9 +376,9 @@ fn reserved_first_band_advances_geometry_and_preserves_every_lower_scene_row() {
     renderer.begin(6);
     // Sloped edges cross the reserved band; the second triangle changes its
     // short edge inside that band, so skipping edge advancement is observable.
-    let v = |x, y| Vec3 { x, y, z: 128 };
-    renderer.triangle(v(-100, -90), v(-30, 110), v(110, -60), 5, 0);
-    renderer.triangle(v(-80, 110), v(100, 92), v(0, -90), 7, 0);
+    let v = |x, y| Vec3::new(x, y, 128.0);
+    renderer.triangle(v(-100.0, -90.0), v(-30.0, 110.0), v(110.0, -60.0), 5, 0);
+    renderer.triangle(v(-80.0, 110.0), v(100.0, 92.0), v(0.0, -90.0), 7, 0);
     renderer.finish();
     let original = raster(&renderer, Some(&dust));
     assert!(original[..160].contains(&7));

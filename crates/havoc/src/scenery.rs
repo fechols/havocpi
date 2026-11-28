@@ -9,20 +9,20 @@ mod space;
 
 pub type SceneSink<'a> = dyn GeometrySink + 'a;
 
-pub(crate) const BACKDROP_CAMERA_Y: i16 = 40;
+pub(crate) const BACKDROP_CAMERA_Y: f32 = 40.0;
 pub(crate) static SKY_COLORS: [u8; TERRESTRIAL_THEMES] = [14, 8, 11, 6, 0, 12, 8, 11, 6, 6, 10, 6];
 
 /// Frame setup selects this color while the SCENERY overlay is loaded.
 #[inline(never)]
-pub fn sky_color(theme: u8, transition: Option<(u8, u16)>) -> u8 {
+pub fn sky_color(theme: u8, transition: Option<(u8, f32)>) -> u8 {
     if theme >= crate::assets::FIRST_ORBITAL_THEME {
         return 0;
     }
     if let Some((next, elapsed)) = transition {
         if next >= crate::assets::FIRST_ORBITAL_THEME {
-            return if elapsed < 80 {
+            return if elapsed < 80.0 {
                 SKY_COLORS[theme as usize]
-            } else if elapsed < 180 {
+            } else if elapsed < 180.0 {
                 6
             } else {
                 0
@@ -35,16 +35,16 @@ pub fn sky_color(theme: u8, transition: Option<(u8, u16)>) -> u8 {
         if next_theme == 4 {
             // The moving mouth supplies its own dark interior. Change the
             // bitmap background only once the entrance covers the whole sky.
-            return if elapsed < 399 { from } else { to };
+            return if elapsed < 399.0 { from } else { to };
         }
         if theme == 4 {
             return cave_light(to, elapsed);
         }
-        if from == to || elapsed < 100 {
+        if from == to || elapsed < 100.0 {
             from
-        } else if elapsed < 200 {
+        } else if elapsed < 200.0 {
             14
-        } else if elapsed < 300 {
+        } else if elapsed < 300.0 {
             12
         } else {
             to
@@ -56,20 +56,20 @@ pub fn sky_color(theme: u8, transition: Option<(u8, u16)>) -> u8 {
 
 #[test]
 fn cave_sky_follows_the_mouth_instead_of_the_generic_midpoint() {
-    assert_eq!(sky_color(0, Some((4, 0))), SKY_COLORS[0]);
-    assert_eq!(sky_color(0, Some((4, 100))), SKY_COLORS[0]);
-    assert_eq!(sky_color(0, Some((4, 199))), SKY_COLORS[0]);
-    assert_eq!(sky_color(0, Some((4, 200))), SKY_COLORS[0]);
-    assert_eq!(sky_color(0, Some((4, 399))), 0);
-    assert_eq!(sky_color(4, Some((1, 0))), 0);
-    assert_eq!(sky_color(4, Some((1, 100))), 8);
-    assert_eq!(sky_color(4, Some((1, 200))), 8);
+    assert_eq!(sky_color(0, Some((4, 0.0))), SKY_COLORS[0]);
+    assert_eq!(sky_color(0, Some((4, 100.0))), SKY_COLORS[0]);
+    assert_eq!(sky_color(0, Some((4, 199.0))), SKY_COLORS[0]);
+    assert_eq!(sky_color(0, Some((4, 200.0))), SKY_COLORS[0]);
+    assert_eq!(sky_color(0, Some((4, 399.0))), 0);
+    assert_eq!(sky_color(4, Some((1, 0.0))), 0);
+    assert_eq!(sky_color(4, Some((1, 100.0))), 8);
+    assert_eq!(sky_color(4, Some((1, 200.0))), 8);
 }
 
 /// Bound on authored scenery records before culling and near-plane clipping.
 /// This limits staging; the projected count determines foreground capacity.
 #[inline(always)]
-pub fn raw_face_limit(transition: Option<(u8, u16)>) -> u16 {
+pub fn raw_face_limit(transition: Option<(u8, f32)>) -> u16 {
     if matches!(transition, Some((1, _))) {
         // Cave exit retains both backdrops while lifting the roof. The raw
         // staging allocation already holds 96; no foreground RAM is added.
@@ -81,28 +81,29 @@ pub fn raw_face_limit(transition: Option<(u8, u16)>) -> u16 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Row {
-    left: i16,
-    right: i16,
-    edge: i16,
-    lane: i16,
+    left: f32,
+    right: f32,
+    edge: f32,
+    lane: f32,
     style: u8,
 }
 
-#[inline(never)]
-// Standalone arithmetic uses resident table space to keep SCENERY bounded.
-fn weight(elapsed: u16) -> i16 {
-    if elapsed >= 399 {
-        256
+/// How far a crossing `elapsed` rail units long has blended its scenery,
+/// 0 to 1 (complete a unit before its 400-unit end).
+#[inline(always)]
+fn weight(elapsed: f32) -> f32 {
+    if elapsed >= 399.0 {
+        1.0
     } else {
-        ((elapsed * 41) >> 6) as i16
+        (elapsed * (41.0 / 16384.0)).max(0.0)
     }
 }
 
-#[inline(never)]
-fn blend(a: i16, b: i16, amount: i16) -> i16 {
-    a + crate::math::mul_q8(b - a, amount)
+#[inline(always)]
+fn blend(a: f32, b: f32, amount: f32) -> f32 {
+    a + (b - a) * amount
 }
 
 #[inline(never)]
@@ -145,30 +146,35 @@ pub(crate) fn terrain_height(row: u16, right: bool, style: u8) -> i16 {
     base + rise as i16
 }
 
+#[inline(always)]
+fn terrain_height_at(row: u16, right: bool, style: u8) -> f32 {
+    f32::from(terrain_height(row, right, style))
+}
+
 #[inline(never)]
 fn row_at(row: u16, start: u16, info: &StageInfo, legacy: bool) -> Row {
     let tick = row * 64;
     let mut from = info.theme;
     let mut to = from;
-    let mut amount = 0;
+    let mut amount = 0.0;
     if !legacy {
         if start > 0 && tick < start {
             from = info.previous_theme;
             to = info.theme;
-            amount = weight(tick.saturating_sub(start - 400));
+            amount = weight(f32::from(tick.saturating_sub(start - 400)));
         } else if info.next_theme < crate::assets::FIRST_ORBITAL_THEME && tick >= start + 3750 {
             to = info.next_theme;
-            amount = weight(tick - start - 3750);
+            amount = weight(f32::from(tick - start - 3750));
         }
     }
     // The carrier themes fly over open water; both canyons keep their walls.
-    let lane = |theme| if !legacy && (theme == 3 || theme == 11) { 320 } else { 145 };
-    let edge = |theme| if theme == 1 || theme == 10 { 190 } else { 640 };
+    let lane = |theme| if !legacy && (theme == 3 || theme == 11) { 320.0 } else { 145.0 };
+    let edge = |theme| if theme == 1 || theme == 10 { 190.0 } else { 640.0 };
     // Most frames contain one terrain style. Avoid duplicate samples and blends.
     if from == to {
         return Row {
-            left: terrain_height(row, false, from),
-            right: terrain_height(row, true, from),
+            left: terrain_height_at(row, false, from),
+            right: terrain_height_at(row, true, from),
             edge: edge(from),
             lane: lane(from),
             style: from,
@@ -176,25 +182,25 @@ fn row_at(row: u16, start: u16, info: &StageInfo, legacy: bool) -> Row {
     }
     Row {
         left: blend(
-            terrain_height(row, false, from),
-            terrain_height(row, false, to),
+            terrain_height_at(row, false, from),
+            terrain_height_at(row, false, to),
             amount,
         ),
         right: blend(
-            terrain_height(row, true, from),
-            terrain_height(row, true, to),
+            terrain_height_at(row, true, from),
+            terrain_height_at(row, true, to),
             amount,
         ),
         edge: blend(edge(from), edge(to), amount),
         lane: blend(lane(from), lane(to), amount),
-        style: if amount < 128 { from } else { to },
+        style: if amount < 0.5 { from } else { to },
     }
 }
 
 #[inline(never)]
-fn triangle(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8, camera_y: i16) {
+fn triangle(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8, camera_y: f32) {
     for point in &mut points {
-        point.y = point.y.saturating_sub(camera_y);
+        point.y -= camera_y;
     }
     // This private helper packs the exterior tag above the palette nibble to
     // keep its native calling convention compact. Public emissions stay separate.
@@ -210,35 +216,19 @@ fn triangle(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8, camera_y
 #[inline(never)]
 fn strip(
     sink: &mut SceneSink<'_>,
-    x0: [i16; 2],
-    y0: [i16; 2],
-    x1: [i16; 2],
-    y1: [i16; 2],
-    z: [i16; 2],
+    x0: [f32; 2],
+    y0: [f32; 2],
+    x1: [f32; 2],
+    y1: [f32; 2],
+    z: [f32; 2],
     colors: [u8; 2],
-    camera_y: i16,
+    camera_y: f32,
     flags: u8,
 ) {
-    let a = Vec3 {
-        x: x0[0],
-        y: y0[0],
-        z: z[0],
-    };
-    let mut b = Vec3 {
-        x: x1[0],
-        y: y1[0],
-        z: z[0],
-    };
-    let c = Vec3 {
-        x: x1[1],
-        y: y1[1],
-        z: z[1],
-    };
-    let mut d = Vec3 {
-        x: x0[1],
-        y: y0[1],
-        z: z[1],
-    };
+    let a = Vec3::new(x0[0], y0[0], z[0]);
+    let mut b = Vec3::new(x1[0], y1[0], z[0]);
+    let c = Vec3::new(x1[1], y1[1], z[1]);
+    let mut d = Vec3::new(x0[1], y0[1], z[1]);
     // Terrain is an upper surface. Mirrored shoulders have opposite X order;
     // author both with an upward normal, independently of the camera.
     let mut colors = colors;
@@ -266,9 +256,9 @@ fn emit_side(
     first: &Row,
     last: &Row,
     right: bool,
-    z: [i16; 2],
+    z: [f32; 2],
     facets: [u8; 2],
-    camera_y: i16,
+    camera_y: f32,
 ) {
     let heights = if right {
         [first.right, last.right]
@@ -286,7 +276,7 @@ fn emit_side(
     strip(
         sink,
         lanes,
-        [-105; 2],
+        [-105.0; 2],
         edges,
         heights,
         z,
@@ -294,12 +284,12 @@ fn emit_side(
         camera_y,
         EXTERIOR_TERRAIN,
     );
-    if first.edge < 640 || last.edge < 640 {
+    if first.edge < 640.0 || last.edge < 640.0 {
         strip(
             sink,
             edges,
             heights,
-            [if right { 640 } else { -640 }; 2],
+            [if right { 640.0 } else { -640.0 }; 2],
             heights,
             z,
             facets,
@@ -311,10 +301,10 @@ fn emit_side(
         // details never consume the same face reservation.
         strip(
             sink,
-            [if right { 95 } else { -95 }; 2],
-            [-103; 2],
-            [if right { 100 } else { -100 }; 2],
-            [-103; 2],
+            [if right { 95.0 } else { -95.0 }; 2],
+            [-103.0; 2],
+            [if right { 100.0 } else { -100.0 }; 2],
+            [-103.0; 2],
             z,
             [15; 2],
             camera_y,
@@ -327,25 +317,21 @@ fn emit_side(
 /// Gameplay samples every terrain edge from its absolute world row, including
 /// incoming land ahead of a bridge and the terrain left behind its far end.
 /// Backdrop faces carry STATIC_SKY; the projector applies the sky parallax.
-/// `fraction` is twelfths of a rail unit beyond `scene_ticks` (and beyond
-/// the crossing's elapsed units), so the scenery scrolls on every tick of a
-/// game that ticks faster than the rail counts; always 0 at 50 Hz.
+/// `scene_ticks` and the crossing's elapsed time are rail units (eight world
+/// units each), continuous, so the scenery scrolls on every tick.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 pub fn emit(
     sink: &mut SceneSink<'_>,
     segment: &Segment<'_>,
-    scene_ticks: u16,
-    fraction: u8,
+    scene_ticks: f32,
     section: u8,
-    transition: Option<(u8, u16)>,
-    camera_y: i16,
+    transition: Option<(u8, f32)>,
+    camera_y: f32,
     legacy: bool,
 ) {
     let context = Decoration {
         scene_ticks,
-        fraction,
-        elapsed: transition.map_or(400, |(_, tick)| tick),
+        elapsed: transition.map_or(400.0, |(_, tick)| tick),
         camera_y,
         stage: section,
         info: segment.stage_info(),
@@ -356,7 +342,7 @@ pub fn emit(
         decoration(sink, &context);
         return;
     }
-    land(sink, &context, 0);
+    land(sink, &context, 0.0);
     if transition.is_some() {
         decoration(sink, &context);
     }
@@ -374,10 +360,9 @@ fn stage_origin(section: u8, legacy: bool) -> u16 {
 }
 
 #[inline(never)]
-fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: i16) {
+fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: f32) {
     let Decoration {
         scene_ticks: local,
-        fraction: _,
         elapsed,
         camera_y,
         stage: section,
@@ -386,14 +371,16 @@ fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: i16) {
         legacy,
     } = *context;
     let stage_start = stage_origin(section, legacy);
-    let scene_ticks = stage_start + local;
+    let scene_ticks = f32::from(stage_start) + local;
     let camera_y = camera_y + drop;
-    let transition = elapsed < 400 && info.next_theme < crate::assets::FIRST_ORBITAL_THEME;
-    let row = scene_ticks >> 6;
-    let offset = ((scene_ticks & 63) * 8) as i16 + context.fine(8);
+    let transition = elapsed < 400.0 && info.next_theme < crate::assets::FIRST_ORBITAL_THEME;
+    // Rows are 64 rail units (512 world units) deep.
+    let row = (scene_ticks / 64.0).floor();
+    let offset = (scene_ticks - row * 64.0) * 8.0;
+    let row = row as u16;
     let mut first = row_at(row, stage_start, &info, legacy);
-    for band in 0..4i16 {
-        let world_row = row + band as u16;
+    for band in 0..4u16 {
+        let world_row = row + band;
         let last = row_at(world_row + 1, stage_start, &info, legacy);
         let color = if legacy {
             ground_color
@@ -413,13 +400,14 @@ fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: i16) {
         };
         let palette = terrain_palette(first.style);
         let facets = [palette as u8, (palette >> 8) as u8];
-        let z = [40 + band * 512 - offset, 552 + band * 512 - offset];
+        let near = f32::from(band) * 512.0 - offset;
+        let z = [40.0 + near, 552.0 + near];
         strip(
             sink,
             [-first.lane, -last.lane],
-            [-105; 2],
+            [-105.0; 2],
             [first.lane, last.lane],
-            [-105; 2],
+            [-105.0; 2],
             z,
             [shade; 2],
             camera_y,
@@ -430,15 +418,15 @@ fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: i16) {
         }
         first = last;
     }
-    backdrop(sink, &info, if transition { elapsed } else { 400 }, drop);
+    backdrop(sink, &info, if transition { elapsed } else { 400.0 }, drop);
 }
 
 /// Ordinary crossings morph their backdrop. A cave has a separate entrance
 /// silhouette, so rock never turns into a cloud or collapses into a mountain.
 #[inline(never)]
-fn backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: u16, drop: i16) {
-    let transition = elapsed < 400 && info.next_theme < crate::assets::FIRST_ORBITAL_THEME;
-    if transition && (info.theme == 4 || info.next_theme == 4) && elapsed > 0 && elapsed < 399 {
+fn backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: f32, drop: f32) {
+    let transition = elapsed < 400.0 && info.next_theme < crate::assets::FIRST_ORBITAL_THEME;
+    if transition && (info.theme == 4 || info.next_theme == 4) && elapsed > 0.0 && elapsed < 399.0 {
         cave_backdrop(sink, info, elapsed);
         return;
     }
@@ -452,11 +440,11 @@ fn backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: u16, drop: i16)
                 points[corner].y = blend(points[corner].y, destination[corner].y, amount);
                 points[corner].z = blend(points[corner].z, destination[corner].z, amount);
             }
-            if elapsed >= 200 {
+            if elapsed >= 200.0 {
                 color = next_color;
             }
         }
-        if drop != 0 {
+        if drop != 0.0 {
             for point in &mut points {
                 point.y -= drop;
             }
@@ -478,13 +466,13 @@ static CAVE_LIGHT: [[u8; 16]; 5] = [
 ];
 
 #[inline(never)]
-fn cave_light(color: u8, elapsed: u16) -> u8 {
-    if elapsed == 0 {
+fn cave_light(color: u8, elapsed: f32) -> u8 {
+    if elapsed <= 0.0 {
         0
-    } else if elapsed >= 100 {
+    } else if elapsed >= 100.0 {
         color
     } else {
-        CAVE_LIGHT[(elapsed / 20) as usize][color as usize]
+        CAVE_LIGHT[(elapsed / 20.0) as usize][color as usize]
     }
 }
 
@@ -494,23 +482,17 @@ fn cave_light(color: u8, elapsed: u16) -> u8 {
 /// These helpers occupy retired pixel workspace, keeping the composed
 /// scenery images inside their existing execution window.
 #[inline(never)]
-fn cave_pose(points: &mut [Vec3; 3], elapsed: u16, entering: bool) {
+fn cave_pose(points: &mut [Vec3; 3], elapsed: f32, entering: bool) {
     let amount = weight(elapsed);
-    let scale = if entering {
-        64 + crate::math::mul_q8(192, amount)
-    } else {
-        256
-    };
+    // Entry grows from a quarter of the final size.
+    let scale = if entering { 0.25 + 0.75 * amount } else { 1.0 };
     // Entry starts ~200 pixels below its final pose (top below the viewport).
     // Exit travels ~150 pixels: even the wall feet clear the top with parallax.
-    let rise = if entering {
-        -(384 - amount - amount / 2)
-    } else {
-        crate::math::mul_q8(288, amount)
-    };
+    // The lift is a share of each point's depth.
+    let rise = if entering { -1.5 * (1.0 - amount) } else { 1.125 * amount };
     for point in points {
-        point.x = crate::math::mul_q8(point.x, scale);
-        point.y = crate::math::mul_q8(point.y, scale) + crate::math::mul_q8(point.z, rise);
+        point.x *= scale;
+        point.y = point.y * scale + point.z * rise;
     }
 }
 
@@ -519,9 +501,7 @@ fn far_backdrop_face(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8)
     // Double both position and replay parallax. Projection stays identical,
     // while even the outdoor horizon sorts behind the farthest crystal.
     for point in &mut points {
-        point.x *= 2;
-        point.y *= 2;
-        point.z *= 2;
+        *point = *point * 2.0;
     }
     sink.triangle(
         points[0],
@@ -533,7 +513,7 @@ fn far_backdrop_face(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8)
 }
 
 #[inline(never)]
-fn cave_backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: u16) {
+fn cave_backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: f32) {
     let entering = info.next_theme == 4;
     let outside = if entering {
         info.theme
@@ -557,26 +537,10 @@ fn cave_backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: u16) {
         // crystals but in front of the outdoor backdrop. The floor remains
         // ordinary foreground terrain. Never lift this mask during exit.
         let corners = [
-            Vec3 {
-                x: -2816,
-                y: -2048,
-                z: 2350,
-            },
-            Vec3 {
-                x: -2816,
-                y: 1992,
-                z: 2350,
-            },
-            Vec3 {
-                x: 2816,
-                y: 1992,
-                z: 2350,
-            },
-            Vec3 {
-                x: 2816,
-                y: -2048,
-                z: 2350,
-            },
+            Vec3::new(-2816.0, -2048.0, 2350.0),
+            Vec3::new(-2816.0, 1992.0, 2350.0),
+            Vec3::new(2816.0, 1992.0, 2350.0),
+            Vec3::new(2816.0, -2048.0, 2350.0),
         ];
         for face in 0..2 {
             let mut points = [corners[0], corners[face + 1], corners[face + 2]];
@@ -679,9 +643,9 @@ pub(crate) fn backdrop_face(section: u8, face: u8) -> ([Vec3; 3], u8) {
         [i8; 3],
         u8,
         u8,
-        i16,
+        f32,
         u8,
-        i16,
+        f32,
     );
     if face < 5 {
         // All themes contain exactly 15 contiguous vertices. Multiplying the
@@ -697,7 +661,7 @@ pub(crate) fn backdrop_face(section: u8, face: u8) -> ([Vec3; 3], u8) {
         center = [0; 3];
         first = face * 3;
         second = first + 1;
-        depth = 2350;
+        depth = 2350.0;
         color = HORIZON_COLORS[theme][(face & 1) as usize];
         camera_y = BACKDROP_CAMERA_Y;
     } else {
@@ -730,9 +694,9 @@ pub(crate) fn backdrop_face(section: u8, face: u8) -> ([Vec3; 3], u8) {
         }
         first = 0;
         second = facet + 1;
-        depth = center[2] as i16 * 32;
+        depth = f32::from(center[2]) * 32.0;
         color = CLOUD_COLORS[theme][(facet == 2) as usize];
-        camera_y = 0;
+        camera_y = 0.0;
     }
     let points = core::array::from_fn(|corner| {
         let vertex = if corner == 0 {
@@ -741,43 +705,33 @@ pub(crate) fn backdrop_face(section: u8, face: u8) -> ([Vec3; 3], u8) {
             second as usize + corner - 1
         };
         let xy = outline[vertex];
-        Vec3 {
-            x: (center[0] as i16 + xy[0] as i16) * 32,
-            y: (center[1] as i16 + xy[1] as i16) * 16 - camera_y,
-            z: depth,
-        }
+        Vec3::new(
+            f32::from(i16::from(center[0]) + i16::from(xy[0])) * 32.0,
+            f32::from(i16::from(center[1]) + i16::from(xy[1])) * 16.0 - camera_y,
+            depth,
+        )
     });
     (points, color)
 }
 
-/// Immutable inputs shared by each separately composed decoration tail.
-#[repr(C)]
+/// Immutable inputs shared by each decoration: the rail position and the
+/// crossing's elapsed time, in rail units.
+#[derive(Clone, Copy)]
 pub struct Decoration {
-    scene_ticks: u16,
-    /// Twelfths of a rail unit travelled beyond `scene_ticks` and `elapsed`.
-    fraction: u8,
-    elapsed: u16,
-    camera_y: i16,
+    scene_ticks: f32,
+    elapsed: f32,
+    camera_y: f32,
     stage: u8,
     info: StageInfo,
     ground_color: u8,
     legacy: bool,
 }
 
-impl Decoration {
-    /// The distance covered since the last whole rail unit by something
-    /// moving `per_unit` a unit.
-    #[inline(always)]
-    fn fine(&self, per_unit: i16) -> i16 {
-        self.fraction as i16 * per_unit / 12
-    }
-}
-
 #[inline(never)]
 fn decoration(sink: &mut SceneSink<'_>, context: &Decoration) {
     {
         if context.info.theme >= crate::assets::FIRST_ORBITAL_THEME {
-            let theme = if context.elapsed >= 200 && context.elapsed < 400 {
+            let theme = if context.elapsed >= 200.0 && context.elapsed < 400.0 {
                 context.info.next_theme
             } else {
                 context.info.theme
@@ -869,48 +823,43 @@ fn wildlife(sink: &mut SceneSink<'_>, context: &Decoration) {
         info,
         ..
     } = *context;
-    // This crossing is fixed in the world: the camera closes eight units/tick.
-    // It enters and leaves beyond the viewport, so no visible actor pops at a cut.
-    let z = 3000 - elapsed as i16 * 8 - context.fine(8);
-    let x = -3200 + elapsed as i16 * 16 + context.fine(16);
-    if z > 180 {
+    // This crossing is fixed in the world: the camera closes eight units a
+    // rail unit. It enters and leaves beyond the viewport, so no visible
+    // actor pops at a cut.
+    let z = 3000.0 - elapsed * 8.0;
+    let x = -3200.0 + elapsed * 16.0;
+    if z > 180.0 {
+        let origin = stage_origin(stage, false);
         let row = row_at(
-            (stage_origin(stage, false) + scene_ticks + (z as u16 / 8)) >> 6,
-            stage_origin(stage, false),
+            ((f32::from(origin) + scene_ticks + z / 8.0) / 64.0) as u16,
+            origin,
             &info,
             false,
         );
-        let height = if x < 0 { row.left } else { row.right };
+        let height = if x < 0.0 { row.left } else { row.right };
         let lateral = x.abs();
         let floor = if lateral <= row.lane {
-            -105
+            -105.0
         } else if lateral >= row.edge {
             height
         } else {
-            // The slope's fraction in Q8 from the bounded division kernel and
-            // one Q8 product: 16-bit, within a unit of the 32-bit quotient.
-            let t = crate::math::div_u32_u16(
-                ((lateral - row.lane) as u32) << 8,
-                (row.edge - row.lane) as u16,
-            ) as i16;
-            -105 + crate::math::mul_q8(height + 105, t)
+            let t = (lateral - row.lane) / (row.edge - row.lane);
+            -105.0 + (height + 105.0) * t
         };
         let palette = [7, 1, 0];
         for leg in 0..4u8 {
-            let hip = if leg & 1 == 0 { -65 } else { 65 };
-            let depth = if leg < 2 { 20 } else { -20 };
-            let stride = crate::math::sin8(
-                (elapsed as u8)
-                    .wrapping_mul(5)
-                    .wrapping_add(if (leg ^ (leg >> 1)) & 1 == 0 { 0 } else { 128 }),
-            ) / 6;
+            let hip = if leg & 1 == 0 { -65.0 } else { 65.0 };
+            let depth = if leg < 2 { 20.0 } else { -20.0 };
+            let stride = crate::math::sin256(
+                elapsed * 5.0 + if (leg ^ (leg >> 1)) & 1 == 0 { 0.0 } else { 128.0 },
+            ) / 6.0;
             strip(
                 sink,
-                [x + hip - 8, x + hip + stride - 7],
-                [floor + 70, floor],
-                [x + hip + 8, x + hip + stride + 7],
-                [floor + 70, floor],
-                [z + depth, z + depth + 1],
+                [x + hip - 8.0, x + hip + stride - 7.0],
+                [floor + 70.0, floor],
+                [x + hip + 8.0, x + hip + stride + 7.0],
+                [floor + 70.0, floor],
+                [z + depth, z + depth + 1.0],
                 [palette[0]; 2],
                 camera_y,
                 0,
@@ -919,60 +868,27 @@ fn wildlife(sink: &mut SceneSink<'_>, context: &Decoration) {
         for (index, face) in CREATURE_FACES.iter().enumerate() {
             let points = core::array::from_fn(|corner| {
                 let p = CREATURE_POINTS[face[corner] as usize];
-                Vec3 {
-                    x: x + p[0] as i16 * 2,
-                    y: floor + p[1] as i16 * 2,
-                    z: z + CREATURE_DEPTHS[index] as i16 * 2,
-                }
+                Vec3::new(
+                    x + f32::from(p[0]) * 2.0,
+                    floor + f32::from(p[1]) * 2.0,
+                    z + f32::from(CREATURE_DEPTHS[index]) * 2.0,
+                )
             });
             triangle(sink, points, palette[face[3] as usize], camera_y);
         }
     }
-    for bird in 0..3i16 {
-        let x = -4700 + elapsed as i16 * 24 + bird * 180;
-        let y = 1050 + bird * 110;
-        let z = 2800 + bird * 160;
-        let flap = crate::math::sin8(
-            (elapsed as u8)
-                .wrapping_mul(5)
-                .wrapping_add(bird as u8 * 53),
-        ) / 4;
+    for bird in 0..3u8 {
+        let b = f32::from(bird);
+        let x = -4700.0 + elapsed * 24.0 + b * 180.0;
+        let y = 1050.0 + b * 110.0;
+        let z = 2800.0 + b * 160.0;
+        let flap = crate::math::sin256(elapsed * 5.0 + b * 53.0) / 4.0;
         // Birds are camera-facing silhouettes. Flapping changes the outline,
         // not the plane, so a wing never turns into an accidental back face.
-        let body = Vec3 { x, y, z };
-        let head = Vec3 {
-            x: x + 12,
-            y: y + 15,
-            z,
-        };
-        triangle(
-            sink,
-            [
-                head,
-                body,
-                Vec3 {
-                    x: x - 95,
-                    y: y + flap,
-                    z,
-                },
-            ],
-            0,
-            camera_y,
-        );
-        triangle(
-            sink,
-            [
-                body,
-                head,
-                Vec3 {
-                    x: x + 95,
-                    y: y + flap,
-                    z,
-                },
-            ],
-            0,
-            camera_y,
-        );
+        let body = Vec3::new(x, y, z);
+        let head = Vec3::new(x + 12.0, y + 15.0, z);
+        triangle(sink, [head, body, Vec3::new(x - 95.0, y + flap, z)], 0, camera_y);
+        triangle(sink, [body, head, Vec3::new(x + 95.0, y + flap, z)], 0, camera_y);
     }
 }
 
@@ -1016,37 +932,33 @@ static TRANSPORT_FACES: [[u8; 4]; 14] = [
 ];
 
 #[inline(never)]
-fn transport(sink: &mut SceneSink<'_>, elapsed: u16, camera_y: i16) {
+fn transport(sink: &mut SceneSink<'_>, elapsed: f32, camera_y: f32) {
     // At both boundaries the entire craft (including its broad hull) is beyond
     // the viewport. The camera passes beneath it during the central four seconds.
-    if !(50..350).contains(&elapsed) {
+    if !(50.0..350.0).contains(&elapsed) {
         return;
     }
-    let x = 4800 - elapsed as i16 * 24;
-    let y = 700 + crate::math::sin8((elapsed as u8).wrapping_mul(2)) / 8;
+    let x = 4800.0 - elapsed * 24.0;
+    let y = 700.0 + crate::math::sin256(elapsed * 2.0) / 8.0;
     for face in TRANSPORT_FACES {
         let points = core::array::from_fn(|corner| {
             let p = TRANSPORT_POINTS[face[corner] as usize];
-            Vec3 {
-                x: x + p[0] as i16 * 8,
-                y: y + p[1] as i16 * 8,
-                z: 2000,
-            }
+            Vec3::new(x + f32::from(p[0]) * 8.0, y + f32::from(p[1]) * 8.0, 2000.0)
         });
         triangle(sink, points, face[3], camera_y);
     }
-    let pulse = 144 + crate::math::sin8((elapsed as u8).wrapping_mul(7)) / 4;
-    for pod in [-480, 440] {
+    let pulse = 144.0 + crate::math::sin256(elapsed * 7.0) / 4.0;
+    for pod in [-480.0, 440.0] {
         let x = x + pod;
-        let y = y - 210;
+        let y = y - 210.0;
         // Three faceted engine faces and two tapered exhaust triangles per pod.
         strip(
             sink,
-            [x - 120, x - 85],
-            [y + 90, y - 35],
-            [x + 120, x + 85],
-            [y + 90, y - 35],
-            [1980, 1980],
+            [x - 120.0, x - 85.0],
+            [y + 90.0, y - 35.0],
+            [x + 120.0, x + 85.0],
+            [y + 90.0, y - 35.0],
+            [1980.0, 1980.0],
             [12, 11],
             camera_y,
             0,
@@ -1054,21 +966,9 @@ fn transport(sink: &mut SceneSink<'_>, elapsed: u16, camera_y: i16) {
         triangle(
             sink,
             [
-                Vec3 {
-                    x: x - 85,
-                    y: y - 35,
-                    z: 1978,
-                },
-                Vec3 {
-                    x: x + 85,
-                    y: y - 35,
-                    z: 1978,
-                },
-                Vec3 {
-                    x,
-                    y: y - 65,
-                    z: 1978,
-                },
+                Vec3::new(x - 85.0, y - 35.0, 1978.0),
+                Vec3::new(x + 85.0, y - 35.0, 1978.0),
+                Vec3::new(x, y - 65.0, 1978.0),
             ],
             7,
             camera_y,
@@ -1076,21 +976,9 @@ fn transport(sink: &mut SceneSink<'_>, elapsed: u16, camera_y: i16) {
         triangle(
             sink,
             [
-                Vec3 {
-                    x: x - 65,
-                    y: y - 45,
-                    z: 1982,
-                },
-                Vec3 {
-                    x: x + 65,
-                    y: y - 45,
-                    z: 1982,
-                },
-                Vec3 {
-                    x: x + 55,
-                    y: y - pulse,
-                    z: 1982,
-                },
+                Vec3::new(x - 65.0, y - 45.0, 1982.0),
+                Vec3::new(x + 65.0, y - 45.0, 1982.0),
+                Vec3::new(x + 55.0, y - pulse, 1982.0),
             ],
             10,
             camera_y,
@@ -1098,23 +986,11 @@ fn transport(sink: &mut SceneSink<'_>, elapsed: u16, camera_y: i16) {
         triangle(
             sink,
             [
-                Vec3 {
-                    x: x - 30,
-                    y: y - 45,
-                    z: 1976,
-                },
-                Vec3 {
-                    x: x + 30,
-                    y: y - 45,
-                    z: 1976,
-                },
-                Vec3 {
-                    x: x + 25,
-                    // The inner flame tapers below its root even at the
-                    // smallest pulse; it must not fold through that edge.
-                    y: y - (pulse / 2).max(46),
-                    z: 1976,
-                },
+                Vec3::new(x - 30.0, y - 45.0, 1976.0),
+                Vec3::new(x + 30.0, y - 45.0, 1976.0),
+                // The inner flame tapers below its root even at the
+                // smallest pulse; it must not fold through that edge.
+                Vec3::new(x + 25.0, y - (pulse / 2.0).max(46.0), 1976.0),
             ],
             1,
             camera_y,
@@ -1123,58 +999,40 @@ fn transport(sink: &mut SceneSink<'_>, elapsed: u16, camera_y: i16) {
 }
 
 #[inline(never)]
-fn meteors(sink: &mut SceneSink<'_>, elapsed: u16) {
+fn meteors(sink: &mut SceneSink<'_>, elapsed: f32) {
+    let duration = f32::from(crate::transition::METEOR_DURATION);
     for (index, start) in crate::transition::METEOR_STARTS.iter().enumerate() {
-        let age = elapsed.wrapping_sub(*start);
-        if age == 0 || age >= crate::transition::METEOR_DURATION {
+        let age = elapsed - f32::from(*start);
+        if age <= 0.0 || age >= duration {
             continue;
         }
         // Alternating left/right lanes also identify the two sound channels.
-        let origin = if index & 1 == 0 {
-            -600 + (index as i16 / 2) * 200
+        let lane = (index / 2) as f32;
+        let origin = if index & 1 == 0 { -600.0 + lane * 200.0 } else { 2200.0 - lane * 240.0 };
+        let x = origin - age * 12.0;
+        let y = 1550.0 + (index % 3) as f32 * 90.0 - age * 12.0;
+        let remaining = duration - age;
+        let width = age.min(remaining).min(8.0) * 5.0;
+        let tail = if age < 24.0 {
+            age * 28.0
+        } else if remaining < 16.0 {
+            remaining * 42.0
         } else {
-            2200 - (index as i16 / 2) * 240
-        };
-        let x = origin - age as i16 * 12;
-        let y = 1550 + (index as i16 % 3) * 90 - age as i16 * 12;
-        let remaining = crate::transition::METEOR_DURATION - age;
-        let width = age.min(remaining).min(8) as i16 * 5;
-        let tail = if age < 24 {
-            age as i16 * 28
-        } else if remaining < 16 {
-            remaining as i16 * 42
-        } else {
-            672
+            672.0
         };
         // These are camera-independent sky coordinates. A depth beyond the
         // horizon lets its silhouettes occlude streaks; no STATIC_SKY flags are
         // used because each head and its tapered trail move every frame.
-        let a = Vec3 {
-            x: x - width,
-            y: y + width,
-            z: 2600,
-        };
-        let b = Vec3 {
-            x: x + width,
-            y: y - width,
-            z: 2600,
-        };
-        let tip = Vec3 {
-            x: x + tail,
-            y: y + tail,
-            z: 2600,
-        };
+        let a = Vec3::new(x - width, y + width, 2600.0);
+        let b = Vec3::new(x + width, y - width, 2600.0);
+        let tip = Vec3::new(x + tail, y + tail, 2600.0);
         sink.triangle(a, tip, b, 10, 0);
-        sink.triangle(a, tip, Vec3 { x, y, z: 2600 }, 7, 0);
+        sink.triangle(a, tip, Vec3::new(x, y, 2600.0), 7, 0);
         sink.triangle(
             a,
             b,
-            Vec3 {
-                x: x - width,
-                y: y - width,
-                z: 2600,
-            },
-            if remaining < 8 { 7 } else { 1 },
+            Vec3::new(x - width, y - width, 2600.0),
+            if remaining < 8.0 { 7 } else { 1 },
             0,
         );
     }
@@ -1220,11 +1078,11 @@ mod tests {
                     (
                         core::array::from_fn(|corner| {
                             let xy = HORIZONS[theme][face * 3 + corner];
-                            Vec3 {
-                                x: xy[0] as i16 * 32,
-                                y: xy[1] as i16 * 16 - BACKDROP_CAMERA_Y,
-                                z: 2350,
-                            }
+                            Vec3::new(
+                                f32::from(xy[0]) * 32.0,
+                                f32::from(xy[1]) * 16.0 - BACKDROP_CAMERA_Y,
+                                2350.0,
+                            )
                         }),
                         HORIZON_COLORS[theme][face & 1],
                     )
@@ -1236,11 +1094,11 @@ mod tests {
                     (
                         core::array::from_fn(|corner| {
                             let xy = CLOUD_OUTLINES[theme][vertices[corner]];
-                            Vec3 {
-                                x: (center[0] as i16 + xy[0] as i16) * 32,
-                                y: (center[1] as i16 + xy[1] as i16) * 16,
-                                z: center[2] as i16 * 32,
-                            }
+                            Vec3::new(
+                                f32::from(center[0] as i16 + xy[0] as i16) * 32.0,
+                                f32::from(center[1] as i16 + xy[1] as i16) * 16.0,
+                                f32::from(center[2]) * 32.0,
+                            )
                         }),
                         CLOUD_COLORS[theme][(facet == 2) as usize],
                     )
@@ -1262,10 +1120,9 @@ mod tests {
         backdrop_face(9, 14);
     }
 
-    fn context(stage: u8, elapsed: u16, camera_y: i16) -> Decoration {
+    fn context(stage: u8, elapsed: f32, camera_y: f32) -> Decoration {
         Decoration {
-            scene_ticks: 3750 + elapsed,
-            fraction: 0,
+            scene_ticks: 3750.0 + elapsed,
             elapsed,
             camera_y,
             stage,
@@ -1275,7 +1132,7 @@ mod tests {
         }
     }
 
-    #[derive(Default, Debug, PartialEq, Eq)]
+    #[derive(Default, Debug, PartialEq)]
     struct Capture(Vec<([Vec3; 3], u8, u8)>);
     impl GeometrySink for Capture {
         fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
@@ -1303,9 +1160,9 @@ mod tests {
 
     fn shadow_scene(
         stage: u8,
-        elapsed: u16,
+        elapsed: f32,
         crossing: bool,
-        camera: i16,
+        camera: f32,
         enabled: bool,
     ) -> ShadowCapture {
         let info = STAGE_INFOS[stage as usize];
@@ -1336,8 +1193,7 @@ mod tests {
         emit(
             &mut result,
             &segment,
-            3750 + elapsed,
-            0,
+            3750.0 + elapsed,
             stage,
             crossing.then_some((stage, elapsed)),
             camera,
@@ -1349,12 +1205,13 @@ mod tests {
     #[test]
     fn scenery_shadow_casters_stay_bounded_through_every_crossing() {
         for stage in 0..18 {
-            for elapsed in 0..400 {
+            // Half-unit steps: the rail is continuous.
+            for elapsed in (0..800).map(|half| half as f32 / 2.0) {
                 for crossing in [false, true] {
                     if crossing && stage == 17 {
                         continue;
                     }
-                    let scene = shadow_scene(stage, elapsed, crossing, 40, true);
+                    let scene = shadow_scene(stage, elapsed, crossing, 40.0, true);
                     if stage < 11 {
                         assert!(
                             scene.casters.is_empty(),
@@ -1366,7 +1223,7 @@ mod tests {
                         "casters: stage {stage}, tick {elapsed}"
                     );
                     for caster in &scene.casters {
-                        assert!(caster.half_x > 0 && caster.half_z > 0);
+                        assert!(caster.half_x > 0.0 && caster.half_z > 0.0);
                         assert!((1..=4).contains(&(caster.shape & 15)));
                         assert_eq!(caster.shape & 0xc0, 0);
                     }
@@ -1378,10 +1235,10 @@ mod tests {
     #[test]
     fn disabling_decorative_shadows_preserves_every_scenery_triangle() {
         for stage in 0..18 {
-            for elapsed in [0, 100, 150, 199, 200, 250, 399] {
+            for elapsed in [0.0, 100.0, 150.0, 199.0, 199.5, 200.0, 250.0, 333.3, 399.0] {
                 for crossing in [false, true] {
-                    let enabled = shadow_scene(stage, elapsed, crossing, 40, true);
-                    let disabled = shadow_scene(stage, elapsed, crossing, 40, false);
+                    let enabled = shadow_scene(stage, elapsed, crossing, 40.0, true);
+                    let disabled = shadow_scene(stage, elapsed, crossing, 40.0, false);
                     assert_eq!(enabled.geometry, disabled.geometry);
                     assert!(disabled.casters.is_empty());
                 }
@@ -1391,9 +1248,9 @@ mod tests {
 
     #[test]
     fn space_carrier_side_hulls_remain_visible_without_decorative_casters() {
-        for camera in [-65, 0, 65] {
+        for camera in [-65.0, 0.0, 65.0] {
             // Two 128-tick rows cover the complete scroll cycle and both side parities.
-            for elapsed in 0..256 {
+            for elapsed in (0..512).map(|half| half as f32 / 2.0) {
                 let enabled = shadow_scene(16, elapsed, false, camera, true);
                 let disabled = shadow_scene(16, elapsed, false, camera, false);
                 assert!(
@@ -1418,30 +1275,25 @@ mod tests {
     #[test]
     fn decorative_casters_follow_geometry_camera_offsets_exactly_once() {
         for stage in [12, 13, 14, 15] {
-            let a = shadow_scene(stage, 150, false, 24, true);
-            let b = shadow_scene(stage, 150, false, 56, true);
+            let a = shadow_scene(stage, 150.0, false, 24.0, true);
+            let b = shadow_scene(stage, 150.0, false, 56.0, true);
             assert_eq!(a.casters.len(), b.casters.len());
             assert!(!a.casters.is_empty());
             for (a, b) in a.casters.iter().zip(&b.casters) {
                 assert_eq!(a.center.x, b.center.x);
                 assert_eq!(a.center.z, b.center.z);
-                assert_eq!(a.center.y - b.center.y, 32);
+                assert_eq!(a.center.y - b.center.y, 32.0);
                 assert_eq!((a.half_x, a.half_z, a.shape), (b.half_x, b.half_z, b.shape));
             }
         }
     }
 
-    fn normal(points: [Vec3; 3]) -> [i64; 3] {
-        let a = [
-            i64::from(points[1].x) - i64::from(points[0].x),
-            i64::from(points[1].y) - i64::from(points[0].y),
-            i64::from(points[1].z) - i64::from(points[0].z),
-        ];
-        let b = [
-            i64::from(points[2].x) - i64::from(points[0].x),
-            i64::from(points[2].y) - i64::from(points[0].y),
-            i64::from(points[2].z) - i64::from(points[0].z),
-        ];
+    /// The face normal, in f64 so the sign of small or nearly edge-on faces
+    /// is reliable for the f32 inputs.
+    fn normal(points: [Vec3; 3]) -> [f64; 3] {
+        let p = points.map(|p| [f64::from(p.x), f64::from(p.y), f64::from(p.z)]);
+        let a = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+        let b = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
         [
             a[1] * b[2] - a[2] * b[1],
             a[2] * b[0] - a[0] * b[2],
@@ -1452,12 +1304,12 @@ mod tests {
     #[test]
     fn backdrops_keep_camera_facing_winding_through_every_transition() {
         for info in &STAGE_INFOS[..11] {
-            for elapsed in 0..400 {
+            for elapsed in (0..800).map(|half| half as f32 / 2.0) {
                 let mut scene = Capture::default();
-                backdrop(&mut scene, info, elapsed, 0);
+                backdrop(&mut scene, info, elapsed, 0.0);
                 for (face, (points, _, _)) in scene.0.into_iter().enumerate() {
                     assert!(
-                        normal(points)[2] < 0,
+                        normal(points)[2] < 0.0,
                         "backdrop {} -> {} face {face}, tick {elapsed}",
                         info.theme,
                         info.next_theme
@@ -1477,9 +1329,9 @@ mod tests {
             BTreeSet::from([[-16, 0], [-11, -48], [0, -68], [8, -38], [18, 0]])
         );
         for stage in 0..11 {
-            for elapsed in 0..400 {
+            for elapsed in (0..800).map(|half| half as f32 / 2.0) {
                 let mut scene = Capture::default();
-                land(&mut scene, &context(stage, elapsed, 40), 0);
+                land(&mut scene, &context(stage, elapsed, 40.0), 0.0);
                 let backdrop = &scene.0[scene.0.len() - 14..];
                 for fan in backdrop[5..].chunks_exact(3) {
                     for pair in fan.windows(2) {
@@ -1495,7 +1347,7 @@ mod tests {
                     }
                     for (points, _, _) in fan {
                         assert!(
-                            normal(*points)[2] < 0,
+                            normal(*points)[2] < 0.0,
                             "fan must face camera, stage {stage}, tick {elapsed}"
                         );
                     }
@@ -1507,18 +1359,18 @@ mod tests {
     #[test]
     fn terrain_is_authored_upward_and_billboards_toward_the_camera() {
         for section in 0..12u8 {
-            for phase in 0..64 {
+            for phase in (0..256).map(|quarter| quarter as f32 / 4.0) {
                 for legacy in [false, true] {
-                    let mut context = context(section, 400, 40);
+                    let mut context = context(section, 400.0, 40.0);
                     context.scene_ticks = phase;
                     context.legacy = legacy;
                     let mut scene = Capture::default();
-                    land(&mut scene, &context, 0);
+                    land(&mut scene, &context, 0.0);
                     for (points, _, flags) in scene.0 {
                         if flags & EXTERIOR_TERRAIN != 0 {
                             let n = normal(points);
                             assert!(
-                                n[1] > 0 || n == [0; 3],
+                                n[1] > 0.0 || n == [0.0; 3],
                                 "section {section}, phase {phase}: {points:?}, normal {n:?}"
                             );
                         }
@@ -1527,11 +1379,11 @@ mod tests {
             }
         }
         for profile in 0..3 {
-            for elapsed in 0..400 {
-                for (points, _, flags) in decoration(profile, elapsed, 40).0 {
+            for elapsed in (0..800).map(|half| half as f32 / 2.0) {
+                for (points, _, flags) in decoration(profile, elapsed, 40.0).0 {
                     assert_eq!(flags, 0);
                     assert!(
-                        normal(points)[2] < 0,
+                        normal(points)[2] < 0.0,
                         "artwork profile {profile}, tick {elapsed}"
                     );
                 }
@@ -1547,11 +1399,11 @@ mod tests {
                 for legacy in [false, true] {
                     let first = row_at(row, start, info, legacy);
                     let last = row_at(row + 1, start, info, legacy);
-                    for side in [-1i16, 1] {
+                    for side in [-1.0f32, 1.0] {
                         let mut actual = Capture::default();
                         let mut expected = Capture::default();
-                        emit_side(&mut actual, &first, &last, side > 0, [320, 832], [3, 7], 37);
-                        let heights = if side < 0 {
+                        emit_side(&mut actual, &first, &last, side > 0.0, [320.0, 832.0], [3, 7], 37.0);
+                        let heights = if side < 0.0 {
                             [first.left, last.left]
                         } else {
                             [first.right, last.right]
@@ -1560,36 +1412,36 @@ mod tests {
                         strip(
                             &mut expected,
                             [side * first.lane, side * last.lane],
-                            [-105; 2],
+                            [-105.0; 2],
                             edges,
                             heights,
-                            [320, 832],
+                            [320.0, 832.0],
                             [3, 7],
-                            37,
+                            37.0,
                             EXTERIOR_TERRAIN,
                         );
-                        if first.edge < 640 || last.edge < 640 {
+                        if first.edge < 640.0 || last.edge < 640.0 {
                             strip(
                                 &mut expected,
                                 edges,
                                 heights,
-                                [side * 640; 2],
+                                [side * 640.0; 2],
                                 heights,
-                                [320, 832],
+                                [320.0, 832.0],
                                 [3, 7],
-                                37,
+                                37.0,
                                 EXTERIOR_TERRAIN,
                             );
                         } else if matches!(first.style, 2 | 6 | 7) && first.style == last.style {
                             strip(
                                 &mut expected,
-                                [side * 95; 2],
-                                [-103; 2],
-                                [side * 100; 2],
-                                [-103; 2],
-                                [320, 832],
+                                [side * 95.0; 2],
+                                [-103.0; 2],
+                                [side * 100.0; 2],
+                                [-103.0; 2],
+                                [320.0, 832.0],
                                 [15; 2],
-                                37,
+                                37.0,
                                 EXTERIOR_TERRAIN,
                             );
                         }
@@ -1600,7 +1452,7 @@ mod tests {
         }
     }
 
-    fn capture(ticks: u16, section: u8, transition: Option<(u8, u16)>, camera: i16) -> Capture {
+    fn capture(ticks: f32, section: u8, transition: Option<(u8, f32)>, camera: f32) -> Capture {
         let mut bytes = [0; crate::assets::SEGMENT_CACHE_SIZE];
         bytes[..4].copy_from_slice(b"SMS2");
         bytes[4] = section;
@@ -1622,8 +1474,7 @@ mod tests {
         emit(
             &mut result,
             &segment,
-            ticks - section as u16 * 4150,
-            0,
+            ticks - f32::from(section) * 4150.0,
             section,
             transition,
             camera,
@@ -1635,10 +1486,10 @@ mod tests {
     #[test]
     fn all_bridge_ticks_fit_scenery_and_projected_command_reservations() {
         for (section, start) in BRIDGES.into_iter().enumerate() {
-            for elapsed in 0..400 {
+            for elapsed in (0..800).map(|half| half as f32 / 2.0) {
                 let transition = Some((section as u8, elapsed));
-                for camera in [24, 40, 56] {
-                    let scene = capture(start + elapsed, section as u8, transition, camera);
+                for camera in [24.0, 40.0, 56.0] {
+                    let scene = capture(f32::from(start) + elapsed, section as u8, transition, camera);
                     assert!(
                         scene.0.len() <= raw_face_limit(transition) as usize,
                         "bridge {section} tick {elapsed}: {}",
@@ -1683,23 +1534,24 @@ mod tests {
                     );
                 }
                 for sample in [first, shared] {
-                    assert!((190..=640).contains(&sample.edge));
-                    assert!((-105..=160).contains(&sample.left));
-                    assert!((-105..=160).contains(&sample.right));
+                    assert!((190.0..=640.0).contains(&sample.edge));
+                    assert!((-105.0..=160.0).contains(&sample.left));
+                    assert!((-105.0..=160.0).contains(&sample.right));
                 }
             }
         }
         // All vertices shared by a shoulder and its outer cap coincide, even
         // while the two ends of a band have different shoulder widths/heights.
         for (section, start) in BRIDGES.into_iter().enumerate() {
-            for elapsed in [0, 1, 63, 100, 199, 255, 300, 399] {
+            for elapsed in [0.0, 1.0, 63.0, 63.5, 100.0, 199.0, 255.0, 300.0, 371.25, 399.0] {
+                let start = f32::from(start);
                 let scene = capture(
                     start + elapsed,
                     section as u8,
                     Some((section as u8, elapsed)),
-                    40,
+                    40.0,
                 );
-                let terrain_count = capture(start + elapsed, section as u8, None, 40).0.len() - 14;
+                let terrain_count = capture(start + elapsed, section as u8, None, 40.0).0.len() - 14;
                 let terrain = &scene.0[..terrain_count];
                 for pair in terrain.chunks_exact(2) {
                     assert_eq!(pair[0].0[0], pair[1].0[0]);
@@ -1715,15 +1567,16 @@ mod tests {
     #[test]
     fn transition_endpoints_match_backdrops_and_sky_of_adjacent_levels() {
         for (section, start) in BRIDGES.into_iter().enumerate() {
-            for elapsed in [0, 399] {
-                let expected_theme = STAGE_INFOS[section + (elapsed != 0) as usize].theme;
+            let start = f32::from(start);
+            for elapsed in [0.0, 399.0] {
+                let expected_theme = STAGE_INFOS[section + (elapsed != 0.0) as usize].theme;
                 let scene = capture(
                     start + elapsed,
                     section as u8,
                     Some((section as u8, elapsed)),
-                    40,
+                    40.0,
                 );
-                let terrain_count = capture(start + elapsed, section as u8, None, 40).0.len() - 14;
+                let terrain_count = capture(start + elapsed, section as u8, None, 40.0).0.len() - 14;
                 for (face, actual) in scene.0[terrain_count..terrain_count + 14]
                     .iter()
                     .enumerate()
@@ -1741,11 +1594,11 @@ mod tests {
             }
             // Progress is in the terrain sampler's absolute clock, so a mode
             // handoff cannot change the terrain beneath an identical camera.
-            let before = capture(start, section as u8, None, 40);
-            let entry = capture(start, section as u8, Some((section as u8, 0)), 40);
+            let before = capture(start, section as u8, None, 40.0);
+            let entry = capture(start, section as u8, Some((section as u8, 0.0)), 40.0);
             let terrain_count = before.0.len() - 14;
             assert_eq!(&before.0[..terrain_count], &entry.0[..terrain_count]);
-            let end = capture(start + 400, section as u8 + 1, None, 40);
+            let end = capture(start + 400.0, section as u8 + 1, None, 40.0);
             assert!(end.0.len() <= 54);
         }
     }
@@ -1755,9 +1608,9 @@ mod tests {
         let mut a = Capture::default();
         let mut b = Capture::default();
         let mut c = Capture::default();
-        wildlife(&mut a, &context(0, 200, 40));
-        wildlife(&mut b, &context(0, 200, 40));
-        wildlife(&mut c, &context(0, 208, 40));
+        wildlife(&mut a, &context(0, 200.0, 40.0));
+        wildlife(&mut b, &context(0, 200.0, 40.0));
+        wildlife(&mut c, &context(0, 208.0, 40.0));
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(a.0.len(), 26);
@@ -1766,7 +1619,7 @@ mod tests {
         assert_ne!(a.0[20].0, c.0[20].0, "wings must flap");
     }
 
-    fn decoration(profile: u8, elapsed: u16, camera: i16) -> Capture {
+    fn decoration(profile: u8, elapsed: f32, camera: f32) -> Capture {
         let stage = [0, 2, 4][profile as usize];
         let mut result = Capture::default();
         super::decoration(&mut result, &context(stage, elapsed, camera));
@@ -1775,18 +1628,18 @@ mod tests {
 
     #[test]
     fn bridges_have_distinct_deterministic_decorations_with_reserved_capacity() {
-        let wildlife = decoration(0, 200, 40);
-        let transport = decoration(1, 200, 40);
-        let meteors = decoration(2, 200, 40);
+        let wildlife = decoration(0, 200.0, 40.0);
+        let transport = decoration(1, 200.0, 40.0);
+        let meteors = decoration(2, 200.0, 40.0);
         assert_eq!(wildlife.0.len(), 26);
         assert_eq!(transport.0.len(), 24);
         assert_eq!(meteors.0.len(), 6);
         assert_ne!(wildlife, transport);
         assert_ne!(transport, meteors);
         for section in 0..3 {
-            for elapsed in 0..400 {
-                let first = decoration(section, elapsed, 40);
-                assert_eq!(first, decoration(section, elapsed, 40));
+            for elapsed in (0..800).map(|half| half as f32 / 2.0) {
+                let first = decoration(section, elapsed, 40.0);
+                assert_eq!(first, decoration(section, elapsed, 40.0));
                 assert!(first.0.len() <= 26);
                 assert!(first.0.iter().all(|face| face.2 == 0));
             }
@@ -1795,22 +1648,23 @@ mod tests {
 
     #[test]
     fn transport_crosses_right_to_left_bobs_and_pulses_then_leaves_offscreen() {
-        let start = decoration(1, 50, 40);
-        let end = decoration(1, 349, 40);
+        let start = decoration(1, 50.0, 40.0);
+        let end = decoration(1, 349.0, 40.0);
         assert!(start
             .0
             .iter()
             .flat_map(|face| face.0)
-            .all(|p| crate::projection::project(p).0 >= 160));
+            .all(|p| crate::projection::project(p).0 >= 160.0));
         assert!(end
             .0
             .iter()
             .flat_map(|face| face.0)
-            .all(|p| crate::projection::project(p).0 < 0));
-        assert!(decoration(1, 49, 40).0.is_empty());
-        assert!(decoration(1, 350, 40).0.is_empty());
-        let a = decoration(1, 200, 40);
-        let b = decoration(1, 208, 40);
+            .all(|p| crate::projection::project(p).0 < 0.0));
+        assert!(decoration(1, 49.0, 40.0).0.is_empty());
+        assert!(decoration(1, 49.9, 40.0).0.is_empty());
+        assert!(decoration(1, 350.0, 40.0).0.is_empty());
+        let a = decoration(1, 200.0, 40.0);
+        let b = decoration(1, 208.0, 40.0);
         assert!(a.0[0].0[0].x > b.0[0].0[0].x);
         assert_ne!(a.0[0].0[0].y, b.0[0].0[0].y, "hull must hover");
         assert_ne!(
@@ -1822,26 +1676,26 @@ mod tests {
 
     #[test]
     fn meteor_shower_is_sky_fixed_above_cockpit_and_has_smooth_boundaries() {
-        assert!(decoration(2, 100, 40).0.is_empty());
-        assert!(decoration(2, 380, 40).0.is_empty());
+        assert!(decoration(2, 100.0, 40.0).0.is_empty());
+        assert!(decoration(2, 380.0, 40.0).0.is_empty());
         let mut peak = 0;
-        for elapsed in 0..400 {
-            let scene = decoration(2, elapsed, 24);
-            assert_eq!(scene, decoration(2, elapsed, 56));
+        for elapsed in (0..800).map(|half| half as f32 / 2.0) {
+            let scene = decoration(2, elapsed, 24.0);
+            assert_eq!(scene, decoration(2, elapsed, 56.0));
             peak = peak.max(scene.0.len());
             for (points, _, _) in scene.0 {
                 for point in points {
-                    assert_eq!(point.z, 2600, "streaks remain behind the horizon");
+                    assert_eq!(point.z, 2600.0, "streaks remain behind the horizon");
                     assert!(
-                        crate::projection::project(point).1 < 75,
+                        crate::projection::project(point).1 < 75.0,
                         "keep the sky show above gameplay"
                     );
                 }
             }
         }
         assert_eq!(peak, 12, "four overlapping meteors build the shower");
-        let first = decoration(2, 101, 40);
-        let later = decoration(2, 120, 40);
+        let first = decoration(2, 101.0, 40.0);
+        let later = decoration(2, 120.0, 40.0);
         assert!(first.0[0].0[0].x > later.0[0].0[0].x);
         assert!(first.0[0].0[0].y > later.0[0].0[0].y);
         assert!(
@@ -1850,9 +1704,9 @@ mod tests {
         );
         // The first emitted meteor is the oldest, now on its last visible tick.
         let mut ending = Capture::default();
-        meteors(&mut ending, 179);
+        meteors(&mut ending, 179.0);
         let first_tail = ending.0[0].0;
-        assert!(first_tail[1].x - first_tail[0].x < 60);
+        assert!(first_tail[1].x - first_tail[0].x < 60.0);
     }
 
     #[test]
@@ -1865,9 +1719,9 @@ mod tests {
                 .iter()
                 .filter(|&&earlier| elapsed - earlier < crate::transition::METEOR_DURATION)
                 .count();
-            let scene = decoration(2, elapsed, 40);
+            let scene = decoration(2, f32::from(elapsed), 40.0);
             let head = scene.0[prior * 3 + 2].0;
-            let x = (head[0].x + head[1].x) / 2;
+            let x = (head[0].x + head[1].x) / 2.0;
             let mut clock = crate::transition::TransitionAudio::new();
             let cues = clock.update(Some((2, elapsed)));
             assert!(cues
@@ -1878,11 +1732,11 @@ mod tests {
             for point in head {
                 let screen_x = crate::projection::project(point).0;
                 assert!(
-                    (0..160).contains(&screen_x),
+                    (0.0..160.0).contains(&screen_x),
                     "meteor {index} must be visible at sound onset"
                 );
                 assert_eq!(
-                    screen_x < 80,
+                    screen_x < 80.0,
                     index & 1 == 0,
                     "meteor {index} head must match its left/right sound channel"
                 );
@@ -1905,7 +1759,7 @@ mod tests {
             (1, 200, Effect::TransportAway, 0),
             (1, 212, Effect::TransportAway, 0),
         ] {
-            let geometry = decoration(profile, tick, 40);
+            let geometry = decoration(profile, f32::from(tick), 40.0);
             let (x, z) = match effect {
                 Effect::BirdCall => {
                     let body = geometry.0[20 + bird * 2].0[1];
@@ -1914,14 +1768,14 @@ mod tests {
                 Effect::Footstep => {
                     let first = geometry.0[8].0[0];
                     (
-                        first.x - CREATURE_POINTS[0][0] as i16 * 2,
-                        first.z - CREATURE_DEPTHS[0] as i16 * 2,
+                        first.x - f32::from(CREATURE_POINTS[0][0]) * 2.0,
+                        first.z - f32::from(CREATURE_DEPTHS[0]) * 2.0,
                     )
                 }
                 _ => {
                     let first = geometry.0[0].0[0];
                     (
-                        first.x - TRANSPORT_POINTS[TRANSPORT_FACES[0][0] as usize][0] as i16 * 8,
+                        first.x - f32::from(TRANSPORT_POINTS[TRANSPORT_FACES[0][0] as usize][0]) * 8.0,
                         first.z,
                     )
                 }
@@ -1948,34 +1802,36 @@ mod tests {
         let stage = 9;
         let start = BRIDGES[stage];
         let info = STAGE_INFOS[stage];
-        let mut previous = 145;
+        let mut previous = 145.0;
         for row in (start >> 6)..=((start + 464) >> 6) {
             let sample = row_at(row, stage as u16 * 4150, &info, false);
             assert!(sample.lane >= previous);
-            assert!((145..=320).contains(&sample.lane));
+            assert!((145.0..=320.0).contains(&sample.lane));
             previous = sample.lane;
         }
-        assert_eq!(previous, 320);
+        assert_eq!(previous, 320.0);
         for row in ((start + 464) >> 6)..((start + 3000) >> 6) {
-            assert_eq!(row_at(row, 10 * 4150, &STAGE_INFOS[10], false).lane, 320);
-            assert_eq!(row_at(row, 10 * 4150, &STAGE_INFOS[10], true).lane, 145);
+            assert_eq!(row_at(row, 10 * 4150, &STAGE_INFOS[10], false).lane, 320.0);
+            assert_eq!(row_at(row, 10 * 4150, &STAGE_INFOS[10], true).lane, 145.0);
         }
     }
 
     #[test]
     fn bridge_terrain_retains_exact_world_faces_through_scroll_and_row_replacement() {
         for (section, start) in BRIDGES.into_iter().enumerate() {
-            for tick in start - 128..start + 529 {
-                let before = capture(tick, section as u8, None, 40);
-                let after = capture(tick + 1, section as u8, None, 40);
+            // Whole and quarter-unit rail positions: binary fractions keep
+            // the world faces exact through a one-unit scroll.
+            for tick in (start - 128..start + 529).flat_map(|t| [f32::from(t), f32::from(t) + 0.25]) {
+                let before = capture(tick, section as u8, None, 40.0);
+                let after = capture(tick + 1.0, section as u8, None, 40.0);
                 let after_terrain = &after.0[..after.0.len() - 14];
                 for &(mut points, color, flags) in &before.0[..before.0.len() - 14] {
                     for point in &mut points {
-                        point.z -= 8;
+                        point.z -= 8.0;
                     }
                     // Only a complete old near row is retired at a 64-tick
                     // boundary. All surviving world faces must remain exact.
-                    if points.iter().map(|point| point.z).max().unwrap() > 40 {
+                    if points.iter().map(|point| point.z).fold(f32::MIN, f32::max) > 40.0 {
                         assert!(
                             after_terrain.contains(&(points, color, flags)),
                             "world face changed at tick {tick}: {points:?}"
@@ -1989,13 +1845,13 @@ mod tests {
     #[test]
     fn checked_metadata_handoff_keeps_surviving_world_faces_identical() {
         for (stage, start) in BRIDGES.into_iter().enumerate() {
-            let old = capture(start + 399, stage as u8, None, 40);
-            let new = capture(start + 400, stage as u8 + 1, None, 40);
+            let old = capture(f32::from(start) + 399.0, stage as u8, None, 40.0);
+            let new = capture(f32::from(start) + 400.0, stage as u8 + 1, None, 40.0);
             for &(mut points, color, flags) in &old.0[..old.0.len() - 14] {
                 for point in &mut points {
-                    point.z -= 8;
+                    point.z -= 8.0;
                 }
-                if points.iter().map(|point| point.z).max().unwrap() > 40 {
+                if points.iter().map(|point| point.z).fold(f32::MIN, f32::max) > 40.0 {
                     assert!(
                         new.0.contains(&(points, color, flags)),
                         "stage handoff {stage}"
@@ -2018,7 +1874,7 @@ mod tests {
         }
         for stage in 0..12 {
             for phase in 0..64 {
-                let capture = capture(stage * 4150 + 1000 + phase, stage as u8, None, 40);
+                let capture = capture((stage * 4150 + 1000 + phase) as f32, stage as u8, None, 40.0);
                 assert!(capture.0.len() <= 54, "stage {stage}, phase {phase}");
                 assert!(capture.0.iter().all(|face| face.1 < 16));
             }
@@ -2049,12 +1905,12 @@ mod tests {
         }
     }
 
-    fn orbital_capture(section: u8, local: u16, elapsed: Option<u16>, camera: i16) -> Capture {
+    /// `local` is the stage's rail clock; -1 is the unit before its start.
+    fn orbital_capture(section: u8, local: f32, elapsed: Option<f32>, camera: f32) -> Capture {
         let mut result = Capture::default();
         let context = Decoration {
             scene_ticks: local,
-            fraction: 0,
-            elapsed: elapsed.unwrap_or(400),
+            elapsed: elapsed.unwrap_or(400.0),
             camera_y: camera,
             stage: section,
             info: STAGE_INFOS[section as usize],
@@ -2084,17 +1940,18 @@ mod tests {
 
     #[test]
     fn carrier_hulls_continue_past_the_camera_without_row_wrap_disappearance() {
-        for camera in [24, 40, 56] {
-            for tick in (0..256u16).chain(core::iter::once(u16::MAX)) {
+        for camera in [24.0, 40.0, 56.0] {
+            let ticks = (0..512).map(|half| half as f32 / 2.0).chain(core::iter::once(-1.0));
+            for tick in ticks {
                 let before = orbital_capture(16, tick, None, camera);
-                let after = orbital_capture(16, tick.wrapping_add(1), None, camera);
+                let after = orbital_capture(16, tick + 1.0, None, camera);
                 let hull_start = before
                     .0
                     .iter()
                     .position(|f| f.1 == 15 && f.2 & crate::game::STATIC_SKY == 0)
                     .unwrap();
                 for &(points, color, flags) in &before.0[hull_start..] {
-                    let next = points.map(|p| Vec3 { z: p.z - 8, ..p });
+                    let next = points.map(|p| Vec3 { z: p.z - 8.0, ..p });
                     if next.iter().any(|p| p.z >= crate::render::NEAR) {
                         assert!(
                             after.0.contains(&(next, color, flags)),
@@ -2117,7 +1974,7 @@ mod tests {
             .filter(|(points, _, _)| {
                 points
                     .iter()
-                    .all(|p| p.x.abs() <= 750 && (-200..300).contains(&p.y))
+                    .all(|p| p.x.abs() <= 750.0 && (-200.0..300.0).contains(&p.y))
             })
             .collect();
         let mut wrecks = Vec::new();
@@ -2142,21 +1999,22 @@ mod tests {
     #[test]
     fn graveyard_bodies_are_closed_and_use_visible_painted_facets() {
         use std::collections::{BTreeMap, BTreeSet};
-        for camera in [24, 40, 56] {
-            for tick in [0, 127, 128, 255, u16::MAX] {
+        // Exact vertex identity for sets and edge maps (+0.0 merges -0.0).
+        let key = |p: [f32; 3]| p.map(|v| (v + 0.0).to_bits());
+        for camera in [24.0, 40.0, 56.0] {
+            for tick in [0.0, 127.0, 127.5, 128.0, 255.0, -1.0] {
                 for wreck in graveyard_wrecks(&orbital_capture(14, tick, None, camera)) {
                     let highest = wreck
                         .0
                         .iter()
                         .flat_map(|f| &f.0)
                         .map(|p| p.y)
-                        .max()
-                        .unwrap();
+                        .fold(f32::MIN, f32::max);
                     let mut edges = BTreeMap::new();
                     let mut vertices = BTreeSet::new();
                     let mut body_faces = 0;
                     let mut fins = 0;
-                    let mut signed_volume = 0i64;
+                    let mut signed_volume = 0f64;
                     for (points, color, flags) in wreck.0 {
                         assert!(matches!(color, 8 | 12 | 14 | 15), "wreck ink must stay visible");
                         assert_eq!(flags, 0);
@@ -2167,23 +2025,24 @@ mod tests {
                         }
                         body_faces += 1;
                         let p = points.map(|p| [p.x, p.y, p.z]);
-                        vertices.extend(p);
-                        let wide = p.map(|p| p.map(i64::from));
+                        vertices.extend(p.map(key));
+                        let wide = p.map(|p| p.map(f64::from));
                         signed_volume += wide[0][0]
                             * (wide[1][1] * wide[2][2] - wide[1][2] * wide[2][1])
                             + wide[0][1] * (wide[1][2] * wide[2][0] - wide[1][0] * wide[2][2])
                             + wide[0][2] * (wide[1][0] * wide[2][1] - wide[1][1] * wide[2][0]);
-                        let a = core::array::from_fn::<_, 3, _>(|i| i32::from(p[1][i] - p[0][i]));
-                        let b = core::array::from_fn::<_, 3, _>(|i| i32::from(p[2][i] - p[0][i]));
+                        let a = core::array::from_fn::<_, 3, _>(|i| wide[1][i] - wide[0][i]);
+                        let b = core::array::from_fn::<_, 3, _>(|i| wide[2][i] - wide[0][i]);
                         assert_ne!(
                             [
                                 a[1] * b[2] - a[2] * b[1],
                                 a[2] * b[0] - a[0] * b[2],
                                 a[0] * b[1] - a[1] * b[0]
                             ],
-                            [0; 3],
+                            [0.0; 3],
                             "body facets must have area"
                         );
+                        let p = p.map(key);
                         for (from, to) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
                             let edge = edges.entry((from.min(to), from.max(to))).or_insert((0, 0));
                             edge.0 += 1;
@@ -2191,7 +2050,7 @@ mod tests {
                         }
                     }
                     assert_eq!(fins, 2, "the attached fin has an explicit front and back");
-                    assert!(signed_volume > 0, "closed wreck faces must point outward");
+                    assert!(signed_volume > 0.0, "closed wreck faces must point outward");
                     assert!(
                         edges.values().all(|&edge| edge == (2, 0)),
                         "body must have no missing faces or inconsistent shared edges"
@@ -2208,20 +2067,20 @@ mod tests {
 
     #[test]
     fn both_graveyard_inward_sides_have_visible_projected_fill_at_every_camera_height() {
-        for camera in [24, 40, 56] {
+        for camera in [24.0, 40.0, 56.0] {
             let mut checked_sides = [false; 2];
-            for tick in [0, 128] {
+            for tick in [0.0, 128.0] {
                 for wreck in graveyard_wrecks(&orbital_capture(14, tick, None, camera)) {
                     let bow = *wreck
                         .0
                         .iter()
                         .flat_map(|f| &f.0)
-                        .min_by_key(|p| p.z)
+                        .min_by(|a, b| a.z.total_cmp(&b.z))
                         .unwrap();
-                    if !(256..1500).contains(&bow.z) {
+                    if !(256.0..1500.0).contains(&bow.z) {
                         continue;
                     }
-                    let left = bow.x < 0;
+                    let left = bow.x < 0.0;
                     let inward = Capture(
                         wreck
                             .0
@@ -2265,13 +2124,14 @@ mod tests {
 
     #[test]
     fn graveyard_wrecks_move_continuously_until_every_facet_passes_the_camera() {
-        for camera in [24, 40, 56] {
-            for tick in (0..256u16).chain(core::iter::once(u16::MAX)) {
+        for camera in [24.0, 40.0, 56.0] {
+            let ticks = (0..512).map(|half| half as f32 / 2.0).chain(core::iter::once(-1.0));
+            for tick in ticks {
                 let before = orbital_capture(14, tick, None, camera);
-                let after = orbital_capture(14, tick.wrapping_add(1), None, camera);
+                let after = orbital_capture(14, tick + 1.0, None, camera);
                 for wreck in graveyard_wrecks(&before) {
                     for (points, color, flags) in wreck.0 {
-                        let next = points.map(|p| Vec3 { z: p.z - 8, ..p });
+                        let next = points.map(|p| Vec3 { z: p.z - 8.0, ..p });
                         if next.iter().any(|p| p.z >= crate::render::NEAR) {
                             assert!(
                                 after.0.contains(&(next, color, flags)),
@@ -2289,8 +2149,8 @@ mod tests {
         let mut samples = Vec::new();
         for section in 12..18u8 {
             assert_eq!(sky_color(STAGE_INFOS[section as usize].theme, None), 0);
-            for tick in 0..256 {
-                for camera in [24, 40, 56] {
+            for tick in (0..512).map(|half| half as f32 / 2.0) {
+                for camera in [24.0, 40.0, 56.0] {
                     let scene = orbital_capture(section, tick, None, camera);
                     assert!(
                         scene.0.len() <= raw_face_limit(None) as usize,
@@ -2302,7 +2162,7 @@ mod tests {
                         if flags & EXTERIOR_TERRAIN != 0 {
                             assert_eq!(section, 16, "only the carrier has a protected deck");
                             let world_y = points[0].y + camera;
-                            assert!(matches!(world_y, -105 | -103));
+                            assert!(world_y == -105.0 || world_y == -103.0);
                             assert!(points.iter().all(|p| p.y + camera == world_y));
                             deck_faces += 1;
                         }
@@ -2317,7 +2177,7 @@ mod tests {
                     assert!(renderer.triangle_count <= 80);
                 }
             }
-            let image = pixels(&orbital_capture(section, 100, None, 40));
+            let image = pixels(&orbital_capture(section, 100.0, None, 40.0));
             assert!(
                 !samples.contains(&image),
                 "orbital stage {section} duplicates an earlier scene"
@@ -2330,15 +2190,15 @@ mod tests {
     #[test]
     fn orbital_midpoint_tail_swap_has_exactly_the_same_visible_starfield() {
         for section in 12..17u8 {
-            for camera in [24, 40, 56] {
-                let before = pixels(&orbital_capture(section, 3949, Some(199), camera));
-                let after = pixels(&orbital_capture(section, 3950, Some(200), camera));
+            for camera in [24.0, 40.0, 56.0] {
+                let before = pixels(&orbital_capture(section, 3949.0, Some(199.0), camera));
+                let after = pixels(&orbital_capture(section, 3950.0, Some(200.0), camera));
                 assert_eq!(before, after, "crossing after stage {section}");
             }
             // The final tick and incoming checkpoint advance their world phase
             // by one tick; no additional local clock is reset at the handoff.
-            let a = orbital_capture(section, 4149, Some(399), 40);
-            let b = orbital_capture(section + 1, 65535, None, 40);
+            let a = orbital_capture(section, 4149.0, Some(399.0), 40.0);
+            let b = orbital_capture(section + 1, -1.0, None, 40.0);
             assert_eq!(
                 a.0.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(),
                 b.0.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(),
@@ -2349,9 +2209,9 @@ mod tests {
     #[test]
     fn orbital_crossings_fit_staging_with_explicit_panel_backs() {
         for section in 12..17 {
-            for elapsed in 0..400 {
-                for camera in [24, 40, 56] {
-                    let scene = orbital_capture(section, 3750 + elapsed, Some(elapsed), camera);
+            for elapsed in (0..800).map(|half| half as f32 / 2.0) {
+                for camera in [24.0, 40.0, 56.0] {
+                    let scene = orbital_capture(section, 3750.0 + elapsed, Some(elapsed), camera);
                     assert!(scene.0.len() <= raw_face_limit(Some((section, elapsed))) as usize);
                     assert!(scene.0.len() <= crate::render::SCENERY_CAPACITY);
                     let mut renderer = crate::render::Renderer::new();
@@ -2370,15 +2230,15 @@ mod tests {
 
     #[test]
     fn ascent_recedes_from_coast_into_matching_asteroid_backdrop() {
-        let outgoing = capture(11 * 4150 + 3750, 11, None, 40);
-        let entry = orbital_capture(11, 3750, Some(0), 40);
+        let outgoing = capture(11.0 * 4150.0 + 3750.0, 11, None, 40.0);
+        let entry = orbital_capture(11, 3750.0, Some(0.0), 40.0);
         assert_eq!(
             outgoing.0.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(),
             entry.0.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(),
         );
-        for tick in 0..400 {
-            for camera in [24, 40, 56] {
-                let scene = orbital_capture(11, 3750 + tick, Some(tick), camera);
+        for tick in (0..800).map(|half| half as f32 / 2.0) {
+            for camera in [24.0, 40.0, 56.0] {
+                let scene = orbital_capture(11, 3750.0 + tick, Some(tick), camera);
                 assert!(scene.0.len() <= 80, "ascent tick {tick}");
                 let mut renderer = crate::render::Renderer::new();
                 renderer.begin(sky_color(11, Some((12, tick))));
@@ -2389,34 +2249,33 @@ mod tests {
                 assert!(renderer.triangle_count <= 96, "ascent tick {tick}");
             }
         }
-        assert_eq!(sky_color(11, Some((12, 0))), SKY_COLORS[11]);
-        assert_eq!(sky_color(11, Some((12, 180))), 0);
+        assert_eq!(sky_color(11, Some((12, 0.0))), SKY_COLORS[11]);
+        assert_eq!(sky_color(11, Some((12, 180.0))), 0);
         assert_eq!(
-            pixels(&orbital_capture(11, 3999, Some(249), 40)),
-            pixels(&orbital_capture(11, 4000, Some(250), 40)),
+            pixels(&orbital_capture(11, 3999.0, Some(249.0), 40.0)),
+            pixels(&orbital_capture(11, 4000.0, Some(250.0), 40.0)),
         );
-        assert!(pixels(&orbital_capture(11, 4050, Some(300), 40)).contains(&14));
+        assert!(pixels(&orbital_capture(11, 4050.0, Some(300.0), 40.0)).contains(&14));
         assert_eq!(
-            pixels(&orbital_capture(11, 4149, Some(399), 40)),
-            pixels(&orbital_capture(12, 65535, None, 40)),
+            pixels(&orbital_capture(11, 4149.0, Some(399.0), 40.0)),
+            pixels(&orbital_capture(12, -1.0, None, 40.0)),
         );
         // At terrain retirement every surviving vertex has passed below the
         // visible viewport, so removing its raw records cannot pop a silhouette.
         let mut land = Capture::default();
         let context = Decoration {
-            scene_ticks: 3999,
-            fraction: 0,
-            elapsed: 249,
-            camera_y: 24,
+            scene_ticks: 3999.0,
+            elapsed: 249.0,
+            camera_y: 24.0,
             stage: 11,
             info: STAGE_INFOS[11],
             ground_color: GROUND_COLORS[11],
             legacy: false,
         };
-        super::land(&mut land, &context, 249 * 24);
+        super::land(&mut land, &context, 249.0 * 24.0);
         assert!(land.0.iter().all(|f| f
             .0
             .iter()
-            .all(|&p| p.z < 32 || crate::projection::project(p).1 >= 200)));
+            .all(|&p| p.z < 32.0 || crate::projection::project(p).1 >= 200.0)));
     }
 }

@@ -9,15 +9,15 @@ fn cave() -> Game {
 
 fn stage(level: u8) -> Game {
     let mut game = Game::new();
-    game.reset_scene(Mode::Playing, level, 0);
+    game.reset_scene(Mode::Playing, level, 0.0);
     game
 }
 
-fn actor(kind: u8, x: i16, z: i16) -> Actor {
+fn actor(kind: u8, x: f32, z: f32) -> Actor {
     Actor {
         kind,
         hp: 3,
-        pos: Vec3 { x, y: 0, z },
+        pos: Vec3::new(x, 0.0, z),
         ..Actor::EMPTY
     }
 }
@@ -27,7 +27,7 @@ fn draw(game: &Game, bank: &AssetBank<'_>, sink: &mut impl GeometrySink, limit: 
         sink,
         count: 0,
         limit,
-        camera_y: 0,
+        camera_y: 0.0,
         color_override: 0,
         extra_flags: 0,
     };
@@ -72,7 +72,7 @@ fn every_stage_actor_keeps_its_model_palette_at_distance_and_budget_boundaries()
                     continue;
                 }
                 let mut game = stage(level);
-                game.actors[0] = actor(kind, 0, 1200);
+                game.actors[0] = actor(kind, 0.0, 1200.0);
                 if matches!(kind, assets::BUILDING | assets::ROCK) {
                     game.actors[0].hp = if small { 2 } else { 255 };
                 }
@@ -94,7 +94,7 @@ fn every_stage_actor_keeps_its_model_palette_at_distance_and_budget_boundaries()
                 );
                 assert!(detailed.0.len() > 2);
                 let mut distance_colors = None;
-                for (z, limit) in [(1201, 200), (700, 2)] {
+                for (z, limit) in [(1201.0, 200), (700.0, 2)] {
                     game.actors[0].pos.z = z;
                     let mut capture = Capture::default();
                     assert_eq!(draw(&game, &bank, &mut capture, limit), 2);
@@ -125,7 +125,7 @@ fn every_stage_actor_keeps_its_model_palette_at_distance_and_budget_boundaries()
 
                     // A damage flash still overrides both facets, and clearing
                     // it restores the exact normal geometry and model colors.
-                    game.actor_hit_flash_ticks[0] = ENEMY_HIT_FLASH_TICKS + 1;
+                    game.actor_hit_flash_ticks[0] = ENEMY_HIT_FLASH_TICKS + 1.0;
                     let mut flashed = Capture::default();
                     draw(&game, &bank, &mut flashed, limit);
                     assert_eq!(flashed.0.len(), capture.0.len());
@@ -133,7 +133,7 @@ fn every_stage_actor_keeps_its_model_palette_at_distance_and_budget_boundaries()
                         assert_eq!(normal.0, white.0);
                         assert_eq!(white.1, 1);
                     }
-                    game.actor_hit_flash_ticks[0] = 0;
+                    game.actor_hit_flash_ticks[0] = 0.0;
                     let mut restored = Capture::default();
                     draw(&game, &bank, &mut restored, limit);
                     assert_eq!(restored.0, capture.0);
@@ -153,9 +153,9 @@ fn accent_first_models_use_the_visible_hull_colors_in_their_proxies() {
         (14, assets::DIVER, [3, 15]),
     ] {
         let bank = test_bank(level);
-        for (z, limit) in [(1201, 200), (700, 2)] {
+        for (z, limit) in [(1201.0, 200), (700.0, 2)] {
             let mut game = stage(level);
-            game.actors[0] = actor(kind, 0, z);
+            game.actors[0] = actor(kind, 0.0, z);
             let mut capture = Capture::default();
             assert_eq!(draw(&game, &bank, &mut capture, limit), 2);
             assert_eq!(
@@ -171,10 +171,10 @@ fn accent_first_models_use_the_visible_hull_colors_in_their_proxies() {
 fn every_stage_reserves_complete_model_colored_proxies_for_later_actors() {
     for level in 0..assets::SEGMENT_COUNT {
         let bank = test_bank(level);
-        for z in [700, 1201] {
+        for z in [700.0, 1201.0] {
             let mut game = stage(level);
-            game.actors[0] = actor(assets::FIGHTER, -180, z);
-            game.actors[ACTORS - 1] = actor(assets::DIVER, 180, z);
+            game.actors[0] = actor(assets::FIGHTER, -180.0, z);
+            game.actors[ACTORS - 1] = actor(assets::DIVER, 180.0, z);
             let mut renderer = Renderer::new();
             assert_eq!(draw(&game, &bank, &mut renderer, 4), 4);
             assert_eq!((renderer.triangle_count, renderer.dropped), (4, 0));
@@ -205,15 +205,15 @@ fn cave_flying_proxies_keep_their_model_palettes_and_silhouette_extents() {
             .collect();
         let bounds = |points: &[Vec3]| {
             (
-                points.iter().map(|p| p.x).min().unwrap(),
-                points.iter().map(|p| p.x).max().unwrap(),
-                points.iter().map(|p| p.y).min().unwrap(),
-                points.iter().map(|p| p.y).max().unwrap(),
+                points.iter().map(|p| p.x).fold(f32::MAX, f32::min),
+                points.iter().map(|p| p.x).fold(f32::MIN, f32::max),
+                points.iter().map(|p| p.y).fold(f32::MAX, f32::min),
+                points.iter().map(|p| p.y).fold(f32::MIN, f32::max),
             )
         };
-        for (z, limit) in [(1201, 200), (700, 2)] {
+        for (z, limit) in [(1201.0, 200), (700.0, 2)] {
             let mut game = cave();
-            game.actors[0] = actor(kind, 0, z);
+            game.actors[0] = actor(kind, 0.0, z);
             let mut capture = Capture::default();
             assert_eq!(draw(&game, &bank, &mut capture, limit), 2);
             assert_eq!(capture.0.len(), 2);
@@ -232,10 +232,10 @@ fn cave_flying_proxies_keep_their_model_palettes_and_silhouette_extents() {
 fn cave_flying_proxies_survive_culling_and_replace_over_budget_meshes_completely() {
     let bank = test_bank(1);
     for kind in [assets::FIGHTER, assets::DIVER] {
-        for (z, limit) in [(1201, 200), (700, 2)] {
+        for (z, limit) in [(1201.0, 200), (700.0, 2)] {
             let mut game = cave();
-            game.actors[0] = actor(kind, 0, z);
-            if z == 700 {
+            game.actors[0] = actor(kind, 0.0, z);
+            if z == 700.0 {
                 let mut detailed = Renderer::new();
                 assert!(draw(&game, &bank, &mut detailed, 200) > 2);
             }
@@ -267,10 +267,10 @@ fn cave_flying_proxies_survive_culling_and_replace_over_budget_meshes_completely
 #[test]
 fn cave_flying_proxies_reserve_a_complete_later_actor_under_a_tight_budget() {
     let bank = test_bank(1);
-    for z in [700, 1201] {
+    for z in [700.0, 1201.0] {
         let mut game = cave();
-        game.actors[0] = actor(assets::FIGHTER, -180, z);
-        game.actors[ACTORS - 1] = actor(assets::DIVER, 180, z);
+        game.actors[0] = actor(assets::FIGHTER, -180.0, z);
+        game.actors[ACTORS - 1] = actor(assets::DIVER, 180.0, z);
         let mut renderer = Renderer::new();
         assert_eq!(draw(&game, &bank, &mut renderer, 4), 4);
         assert_eq!((renderer.triangle_count, renderer.dropped), (4, 0));
@@ -290,18 +290,18 @@ fn cave_flying_proxies_reserve_a_complete_later_actor_under_a_tight_budget() {
 fn full_detail_draws_the_model_at_any_distance() {
     for (level, kind) in [(0, assets::FIGHTER), (0, assets::TURRET), (13, assets::ROCK)] {
         let bank = test_bank(level);
-        let count = |z: i16, full: bool| {
+        let count = |z: f32, full: bool| {
             let mut game = stage(level);
-            game.actors[0] = actor(kind, 0, z);
+            game.actors[0] = actor(kind, 0.0, z);
             crate::detail::set_full(full);
             let mut capture = Capture::default();
             draw(&game, &bank, &mut capture, 174);
             crate::detail::set_full(false);
             capture.0.len()
         };
-        let (near, far, far_full) = (count(100, false), count(1500, false), count(1500, true));
+        let (near, far, far_full) = (count(100.0, false), count(1500.0, false), count(1500.0, true));
         assert!(far < near, "stage {level} kind {kind}: the C64 draws {far} triangles far away and {near} nearby");
-        assert_eq!(far_full, count(100, true), "stage {level} kind {kind}: the model in full at any distance");
+        assert_eq!(far_full, count(100.0, true), "stage {level} kind {kind}: the model in full at any distance");
         assert!(far_full >= near, "stage {level} kind {kind}");
     }
     assert_eq!(crate::detail::foreground_limit(), 174);

@@ -1,7 +1,7 @@
 #version 450
 // One pixel of one command (card.vert names the words): the source is a palette column (a fill colour, a
-// byte of an eight-bit bitmap, a bit of a one-bit bitmap expanded to two colours); a triangle is a fill of
-// the pixels whose centres it covers; column 0 is the key
+// byte of an eight-bit bitmap, a bit of a one-bit bitmap expanded to two colours); a triangle (f32
+// vertices) is a fill of the pixels whose centres it covers; column 0 is the key
 // colour when the command is transparent; the output is the palette's colour with the command's alpha,
 // which the Blend pipeline mixes over the frame and the Replace pipeline ignores.
 layout(set = 0, binding = 0) uniform usampler2DArray store;  // the bitmap store: byte a at (a & 4095, (a >> 12) & 4095, a >> 24)
@@ -26,13 +26,19 @@ const uint FLAG_SCAN = 4u;
 
 uint store_byte(uint a) { return texelFetch(store, ivec3(int(a & 4095u), int((a >> 12) & 4095u), int(a >> 24)), 0).r; }
 
-// Twice the edge function of a -> b at q, the doubled pixel centre (shara_gsp::op::triangle_covers).
-int tri_edge(ivec2 a, ivec2 b, ivec2 q) { return (b.x - a.x) * (q.y - 2 * a.y) - (b.y - a.y) * (q.x - 2 * a.x); }
+// A triangle's edges, set up by card.vert. A pixel is inside when its centre is on the inside of every
+// edge, or on an edge whose bit in `onedge` is set (spans: left and top inclusive). `precise` keeps the
+// edge functions unfused, exactly as shara_gsp::op::triangle_covers computes them.
+layout(location = 4) flat in vec4 e01;
+layout(location = 5) flat in vec4 e2d0;
+layout(location = 6) flat in vec4 d12;
+layout(location = 7) flat in vec3 signs;
+layout(location = 8) flat in uint onedge;
 
-// Inside the edge, or on it with the triangle to its right (spans: left inclusive, right exclusive).
-bool tri_inside(ivec2 a, ivec2 b, ivec2 q, int sign) {
-    int e = tri_edge(a, b, q) * sign;
-    return e > 0 || (e == 0 && (b.y - a.y) * sign < 0);
+bool tri_inside(vec2 start, vec2 direction, float sign, uint bit, vec2 q) {
+    precise float e = direction.x * (q.y - start.y) - direction.y * (q.x - start.x);
+    e *= sign;
+    return e > 0.0 || (e == 0.0 && (onedge & bit) != 0u);
 }
 
 void main() {
@@ -43,13 +49,9 @@ void main() {
         p.x >>= int(pc.shift);
     }
     if (kind == KIND_TRI) {
-        ivec2 a = ivec2(int(c2.z), int(c2.w));
-        ivec2 b = ivec2(int(c3.x), int(c3.y));
-        ivec2 c = ivec2(int(c3.z), int(c3.w));
-        int area = tri_edge(a, b, 2 * c);
-        int sign = area > 0 ? 1 : -1;
-        ivec2 q = 2 * p + 1;
-        if (area == 0 || !tri_inside(a, b, q, sign) || !tri_inside(b, c, q, sign) || !tri_inside(c, a, q, sign)) {
+        vec2 q = vec2(p) + 0.5;
+        if (signs.x == 0.0 || !tri_inside(e01.xy, e2d0.zw, signs.x, 1u, q) || !tri_inside(e01.zw, d12.xy, signs.y, 2u, q)
+            || !tri_inside(e2d0.xy, d12.zw, signs.z, 4u, q)) {
             discard;
         }
     }

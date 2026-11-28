@@ -18,10 +18,10 @@ fn hud(mode: Mode) -> Hud {
         score: 12345,
         distance: 1000,
         section: 0,
-        roll_ticks: 0,
+        roll_ticks: 0.0,
         boss_shield: 0,
         boss_kind: 0,
-        victory_ticks: 0,
+        victory_ticks: 0.0,
     }
 }
 
@@ -231,8 +231,8 @@ fn unchanged_visible_fields_and_subpixel_gauge_changes_do_not_dirty_images() {
     assert_eq!(before.changed_corners(None), 15);
     status.distance += 8;
     status.section += 1;
-    status.roll_ticks = 10;
-    status.victory_ticks = 20;
+    status.roll_ticks = 10.0;
+    status.victory_ticks = 20.0;
     status.boss_kind = 4;
     status.boss_shield = 100;
     status.story_mode = true;

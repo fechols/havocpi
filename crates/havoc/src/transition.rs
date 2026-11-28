@@ -476,7 +476,7 @@ mod tests {
                 };
                 assert_eq!(
                     cue.event(elapsed).pan,
-                    crate::audio::spatial_pan(x, z),
+                    crate::audio::spatial_pan(f32::from(x), f32::from(z)),
                     "cue {index}, late {late}, position ({x},{z})"
                 );
             }

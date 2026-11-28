@@ -59,7 +59,7 @@ pub enum Protect {
 }
 
 /// One image command. Coordinates are image coordinates after the drawing origin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageCmd {
     pub kind: ImageKind,
     pub ppop: Ppop,
@@ -92,8 +92,9 @@ pub struct ImageCmd {
     /// `(sx, sy)` at `rect`'s top-left, as a blit); an expansion takes the constant alpha only.
     pub abase: u32,
     pub apitch: u32,
-    /// `Triangle`: the three vertices (image coordinates after the origin, not clipped).
-    pub tri: [(i32, i32); 3],
+    /// `Triangle`: the three vertices (image coordinates after the origin, not clipped), in pixels:
+    /// pixel (x, y) is the square from (x, y) to (x + 1, y + 1).
+    pub tri: [(f32, f32); 3],
     /// Replace commands only: the protected pixels (`Protect`).
     pub protect: Protect,
 }
@@ -122,13 +123,13 @@ impl ImageCmd {
             alpha: env.alpha,
             abase: 0,
             apitch: 0,
-            tri: [(0, 0); 3],
+            tri: [(0.0, 0.0); 3],
             protect: Protect::Keep,
         }
     }
 
     /// A triangle of `color` with vertices `tri`, drawn inside `rect` (its clipped bounding box).
-    pub const fn triangle(rect: Rect, tri: [(i32, i32); 3], color: u8, protect: Protect, env: &DrawEnv) -> ImageCmd {
+    pub const fn triangle(rect: Rect, tri: [(f32, f32); 3], color: u8, protect: Protect, env: &DrawEnv) -> ImageCmd {
         let mut c = ImageCmd::new(ImageKind::Triangle, rect, env);
         c.fcolor = color;
         c.tri = tri;
@@ -169,13 +170,14 @@ impl ImageCmd {
 
     /// The GPU layout: kind | flags << 8 | alpha << 16; fcolor | bcolor << 16 (palette columns); rect
     /// x | y << 16; w | h << 16; base; pitch; sx; sy; abase; apitch; ox; oy; src_w | src_h << 16;
-    /// zw | zh << 16; dw | dh << 16; 0. A triangle's last six words are its vertices: x0; y0; x1; y1; x2; y2.
+    /// zw | zh << 16; dw | dh << 16; 0. A triangle's last six words are its vertices' f32 bits: x0; y0; x1;
+    /// y1; x2; y2.
     pub fn words(&self) -> [u32; CMD_WORDS] {
         let flags = if self.transparent { FLAG_TRANSPARENT } else { 0 } | if self.ppop == Ppop::Blend { FLAG_BLEND } else { 0 };
         let mut w = self.plain_words(flags);
         if self.kind == ImageKind::Triangle {
             for (i, v) in self.tri.iter().enumerate() {
-                (w[10 + i * 2], w[11 + i * 2]) = (v.0 as u32, v.1 as u32);
+                (w[10 + i * 2], w[11 + i * 2]) = (v.0.to_bits(), v.1.to_bits());
             }
         }
         w
@@ -212,22 +214,35 @@ pub fn zoom_source(c: &ImageCmd, x: i32, y: i32) -> Option<(u32, u32)> {
     (fx >= 0 && fy >= 0 && (fx as u32) < c.src_w && (fy as u32) < c.src_h).then_some((fx as u32, fy as u32))
 }
 
-/// Whether a triangle covers image pixel (x, y): its centre lies inside, and on an edge only when the
-/// triangle is to the right of that edge (H.A.V.O.C.'s spans: left edge inclusive, right exclusive; the
-/// vertices are whole pixels, so a centre never lies on a horizontal edge). Either winding draws; a
-/// triangle without area draws nothing. Twice the edge functions, in 32-bit integers as `card.frag`
-/// computes them: vertices within +-8192 of the pixel keep the products inside 31 bits.
-pub fn triangle_covers(tri: &[(i32, i32); 3], x: i32, y: i32) -> bool {
-    let edge = |a: (i32, i32), b: (i32, i32), px: i32, py: i32| (b.0 - a.0) * (py - 2 * a.1) - (b.1 - a.1) * (px - 2 * a.0);
+/// The edge function of the edge from `a` to `b` at `q`: positive with `q` on its right (in image
+/// coordinates, y down). Both triangles sharing an edge evaluate it with its endpoints in the same
+/// order (the lower first, then the leftmost), so they get exactly opposite values and the edge is
+/// watertight. Returns the value for `a` to `b` and whether the edge was taken reversed.
+#[inline(always)]
+pub(crate) fn edge(a: (f32, f32), b: (f32, f32), q: (f32, f32)) -> f32 {
+    let flip = (b.1, b.0) < (a.1, a.0);
+    let (p, r) = if flip { (b, a) } else { (a, b) };
+    let e = (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0);
+    if flip { -e } else { e }
+}
+
+/// Whether a triangle covers image pixel (x, y): its centre (x + 0.5, y + 0.5) lies inside, or on an
+/// edge the triangle lies to the right of (a left edge) or below (a top edge): H.A.V.O.C.'s spans, left
+/// and top inclusive, right and bottom exclusive, so triangles sharing an edge cover each pixel once.
+/// Either winding draws; a triangle without area draws nothing. `card.frag` computes the same f32 edge
+/// functions, without fused operations.
+pub fn triangle_covers(tri: &[(f32, f32); 3], x: i32, y: i32) -> bool {
     let [a, b, c] = *tri;
-    let area = edge(a, b, 2 * c.0, 2 * c.1);
-    if area == 0 {
+    let area = edge(a, b, c);
+    if area == 0.0 || area.is_nan() {
         return false;
     }
     let sign = area.signum();
-    [(a, b), (b, c), (c, a)].iter().all(|&(p, q)| {
-        let e = edge(p, q, 2 * x + 1, 2 * y + 1) * sign;
-        e > 0 || (e == 0 && (q.1 - p.1) * sign < 0)
+    let q = (x as f32 + 0.5, y as f32 + 0.5);
+    [(a, b), (b, c), (c, a)].iter().all(|&(p, r)| {
+        let e = edge(p, r, q) * sign;
+        let (dx, dy) = ((r.0 - p.0) * sign, (r.1 - p.1) * sign);
+        e > 0.0 || (e == 0.0 && (dy < 0.0 || (dy == 0.0 && dx > 0.0)))
     })
 }
 

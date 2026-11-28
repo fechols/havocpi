@@ -25,10 +25,10 @@ const C64_WIDTH: u32 = havoc::render::WIDTH as u32;
 const C64_HEIGHT: u32 = havoc::render::HEIGHT as u32;
 /// The picture's lines.
 const LINES: u32 = shara_gsp::mode::WIDE360_LINES as u32;
-/// The pixels a unit of x/z and of y/z cover, in 256ths. Down the picture it is the C64's 133 of its
-/// 200 rows, on 360. Across it is the C64's 80 wide pixels as its monitor showed them (each 1.89 lines
-/// wide: 384 scan pixels across a 4:3 picture of 272 lines), so shapes keep their proportions.
-const VIEW_SCALE: (i32, i32) = (272 * 256, 61_286);
+/// The pixels a unit of x/z and of y/z cover. Down the picture it is the C64's 133 of its 200 rows, on
+/// 360. Across it is the C64's 80 wide pixels as its monitor showed them (each 1.89 lines wide: 384 scan
+/// pixels across a 4:3 picture of 272 lines), so shapes keep their proportions.
+const VIEW_SCALE: (f32, f32) = (272.0, 133.0 * LINES as f32 / 200.0);
 /// A caption pixel, in the picture's.
 const CAPTION_PIXEL: (i32, i32) = (3, 2);
 /// The monitor's bezel hides the picture's outermost pixels (its raster is overscanned): the captions
@@ -130,7 +130,8 @@ pub fn vignette_alpha(width: u32, height: u32) -> Vec<u8> {
 
 /// The view of the world a picture `width` pixels across has.
 pub fn viewport(width: u32) -> Viewport {
-    Viewport { width: width as i16, height: LINES as i16, centre: (width as i16 / 2, LINES as i16 / 2), scale: VIEW_SCALE }
+    let (width, height) = (width as f32, LINES as f32);
+    Viewport { width, height, centre: (width / 2.0, height / 2.0), scale: VIEW_SCALE }
 }
 
 /// Where the captions' 160 x 200 layout lies in a picture `width` pixels across.
@@ -271,11 +272,10 @@ impl Painter {
         self.gsp.env.origin = shift;
 
         // The world: dust first, so every triangle hides it.
-        let (travel, fine) = game.travel_time();
-        if let Some(dust) = self.dust.prepare_fine(status.section, status.mode, travel, fine) {
+        if let Some(dust) = self.dust.prepare(status.section, status.mode, game.travel_time()) {
             for &(x, y) in dust.positions() {
-                if (y as u32) < C64_HEIGHT {
-                    let at = ((x as u32 * width / C64_WIDTH) as i32, (y as u32 * LINES / C64_HEIGHT) as i32);
+                if y < C64_HEIGHT as f32 {
+                    let at = ((x * width as f32 / C64_WIDTH as f32) as i32, (y * LINES as f32 / C64_HEIGHT as f32) as i32);
                     self.gsp.fill_rect_color(Rect::new(at.0, at.1, 2, 2), space_dust::COLOR);
                 }
             }
@@ -286,7 +286,7 @@ impl Painter {
                 Coverage::Protect => Protect::Set,
                 Coverage::Terrain => Protect::Respect,
             };
-            self.gsp.fill_triangle(c.points.map(|(x, y)| (x as i32, y as i32)), c.color, protect);
+            self.gsp.fill_triangle(c.points, c.color, protect);
         }
 
         // The vignette, over the world and under the captions.
@@ -333,7 +333,8 @@ impl Painter {
 
         // The reticle, on the overlay plane.
         if let Some((x, y)) = aim {
-            self.gsp.overlay_fill(Rect::new(x as i32 + shift.0, y as i32 + shift.1, 2, 2), 1);
+            // Two pixels square, centred on the aim point.
+            self.gsp.overlay_fill(Rect::new((x - 1.0).round() as i32 + shift.0, (y - 1.0).round() as i32 + shift.1, 2, 2), 1);
         }
         (self.gsp.take_frame(), drawn)
     }
@@ -482,11 +483,12 @@ mod tests {
         for width in [480u32, 640, 864] {
             let view = viewport(width);
             // The C64 shows y/z = 100/133 at its picture's top edge and -100/133 at its bottom.
-            assert_eq!(view.project(Vec3 { x: 0, y: 1000, z: 1330 }).1, 0);
-            assert_eq!(view.project(Vec3 { x: 0, y: -1000, z: 1330 }).1, 359);
-            assert_eq!(view.project(Vec3 { x: 0, y: 0, z: 500 }), (width as i16 / 2, 180));
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            assert!(near(view.project(Vec3::new(0.0, 1000.0, 1330.0)).1, 0.0));
+            assert!(near(view.project(Vec3::new(0.0, -1000.0, 1330.0)).1, 360.0));
+            assert_eq!(view.project(Vec3::new(0.0, 0.0, 500.0)), (width as f32 / 2.0, 180.0));
             // A unit of x/z is 272 pixels whatever the width: a wider picture shows more.
-            assert_eq!(view.project(Vec3 { x: 500, y: 0, z: 500 }).0, width as i16 / 2 + 272);
+            assert!(near(view.project(Vec3::new(500.0, 0.0, 500.0)).0, width as f32 / 2.0 + 272.0));
         }
     }
 
@@ -566,9 +568,8 @@ mod tests {
             let mut reference = vec![0u8; 32_000];
             let mut dust = SpaceDustFrame::EMPTY;
             let status = game.hud();
-            let (travel, fine) = game.travel_time();
-            let ambient = dust.prepare_fine(status.section, status.mode, travel, fine);
-            let specks: Vec<(u8, u8)> = ambient.iter().flat_map(|d| d.positions().iter().copied()).filter(|&(_, y)| (y as u32) < C64_HEIGHT).collect();
+            let ambient = dust.prepare(status.section, status.mode, game.travel_time());
+            let specks: Vec<(f32, f32)> = ambient.iter().flat_map(|d| d.positions().iter().copied()).filter(|&(_, y)| y < C64_HEIGHT as f32).collect();
             for band in 1..25u8 {
                 let mut pixels = [0u8; render::BAND_PIXELS];
                 renderer.render_band_with_ambient(band, &mut pixels, ambient);
@@ -593,7 +594,7 @@ mod tests {
                     Coverage::Protect => Protect::Set,
                     Coverage::Terrain => Protect::Respect,
                 };
-                gsp.fill_triangle(c.points.map(|(x, y)| (x as i32, y as i32)), c.color, protect);
+                gsp.fill_triangle(c.points, c.color, protect);
             }
             let frame = gsp.take_frame();
             let mut picture = vec![0u8; 32_000];
@@ -615,8 +616,8 @@ mod tests {
             }
             let differing = picture.iter().zip(&reference).filter(|(a, b)| **a != (**b & 15)).count();
             worst = worst.max(differing);
-            // The only differences are pixels whose centre an edge passes through exactly: the card decides
-            // them by the exact rule, the band rasteriser by the rounding of its 16-bit edge steps.
+            // The only differences are pixels whose centre an edge passes within rounding of: the card
+            // decides them by its edge functions, the band rasteriser by its stepped edges.
             assert!(differing <= 48, "stage {stage}: {differing} of 32000 pixels differ from the band rasteriser");
         }
         println!("at most {worst} pixel(s) differ from the band rasteriser");

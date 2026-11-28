@@ -5,15 +5,15 @@ use std::vec::Vec;
 fn reticle_follows_the_laser_path_and_chase_camera_without_mutating_game() {
     let mut game = Game::new();
     game.mode = Mode::Playing;
-    game.stage_ticks = 100;
-    for x in [-100, 0, 100] {
-        for y in -65..=65 {
+    game.stage_ticks = 100.0;
+    for x in [-100.0f32, 0.0, 100.0] {
+        for y in (-65..=65).map(|y| y as f32) {
             game.player.x = x;
             game.player.y = y;
             let expected = crate::projection::project(Vec3 {
                 x,
-                y: y - (40 + y / 4),
-                z: 512,
+                y: y - (40.0 + y / 4.0),
+                z: 512.0,
             });
             let before = game.hud();
             let center = game.reticle_position().unwrap();
@@ -23,9 +23,13 @@ fn reticle_follows_the_laser_path_and_chase_camera_without_mutating_game() {
                 before,
                 "presentation must not advance simulation"
             );
-            assert!((64..=95).contains(&center.0));
-            assert!((97..=123).contains(&center.1));
-            let (_, vic_y) = crate::reticle::vic_position(center);
+            // Unrounded now: 80 +/- 15.6 across the lane, 97.7..123.1 down it.
+            assert!((64.0..=96.0).contains(&center.0));
+            assert!((97.0..=123.5).contains(&center.1));
+            let (_, vic_y) = crate::reticle::vic_position((
+                center.0.round() as i16,
+                center.1.round() as i16,
+            ));
             // Include every bomb/hit fine-scroll Y offset (-3..+4). The
             // reticle's entire DMA height remains between both HUD rows.
             assert!(vic_y - 3 > 62 + 4 + 20);
@@ -33,8 +37,8 @@ fn reticle_follows_the_laser_path_and_chase_camera_without_mutating_game() {
         }
     }
     game.player = Vec3 {
-        x: 37,
-        y: -21,
+        x: 37.0,
+        y: -21.0,
         z: PLAYER_Z,
     };
     game.fire_player(0);
@@ -49,8 +53,8 @@ fn reticle_follows_the_laser_path_and_chase_camera_without_mutating_game() {
     );
     let center = game.reticle_position();
     game.flight.bank = flight::BANK_MAX;
-    game.flight.pitch = -11 * 256;
-    game.roll_ticks = 12;
+    game.flight.pitch = -flight::PITCH_MAX;
+    game.roll_ticks = 12.0;
     game.missile_targets.fill(0xff);
     assert_eq!(game.reticle_position(), center);
 }
@@ -58,7 +62,7 @@ fn reticle_follows_the_laser_path_and_chase_camera_without_mutating_game() {
 #[test]
 fn reticle_is_visible_only_in_modes_with_live_player_controls() {
     let mut game = Game::new();
-    game.stage_ticks = 100;
+    game.stage_ticks = 100.0;
     for mode in [
         Mode::Title,
         Mode::Playing,
@@ -85,16 +89,16 @@ fn reticle_returns_exactly_when_the_level_name_splash_clears() {
     assert!(crate::hud::sector_banner_visible(&hud));
     hud.distance = 800;
     assert!(!crate::hud::sector_banner_visible(&hud));
-    for ticks in [0, 99, 100, 101] {
+    for ticks in [0.0, 99.0, 100.0, 101.0] {
         game.stage_ticks = ticks;
-        assert_eq!(game.reticle_position().is_some(), ticks >= 100);
+        assert_eq!(game.reticle_position().is_some(), ticks >= 100.0);
         assert_eq!(
             game.reticle_position().is_none(),
             crate::hud::sector_banner_visible(&game.hud())
         );
     }
     game.mode = Mode::Transition;
-    game.stage_ticks = 0;
+    game.stage_ticks = 0.0;
     assert!(!crate::hud::sector_banner_visible(&game.hud()));
     assert!(game.reticle_position().is_some());
 }
@@ -112,7 +116,7 @@ fn orbital_debris_is_bomb_destructible_but_cannot_farm_enemy_rewards() {
                 y: -10,
                 flags: 2,
             },
-            0,
+            0.0,
             &bank,
         );
         game.spawn_actor(
@@ -123,22 +127,22 @@ fn orbital_debris_is_bomb_destructible_but_cannot_farm_enemy_rewards() {
                 y: -20,
                 flags: 0,
             },
-            0,
+            0.0,
             &bank,
         );
         assert_eq!((game.actors[0].hp, game.actors[1].hp), (2, 255));
-        assert_eq!(actor_center_sim(&game.actors[0], &bank).y, 0);
+        assert_eq!(actor_center_sim(&game.actors[0], &bank).y, 0.0);
         assert_eq!(
-            game.missile_target(Vec3 { x: 0, y: 0, z: 180 }, &mut 0, &bank)
+            game.missile_target(Vec3 { x: 0.0, y: 0.0, z: 180.0 }, &mut 0, &bank)
                 .unwrap()
                 .0
                 .x,
-            0
+            0.0
         );
         game.kills = 7;
         game.bomb_kills = 4;
-        game.actors[0].pos.z = 900;
-        game.actors[1].pos.z = 900;
+        game.actors[0].pos.z = 900.0;
+        game.actors[1].pos.z = 900.0;
         game.bomb(&bank);
         assert_eq!(game.actors[0].kind, 0);
         assert_eq!(game.actors[1].kind, 0);
@@ -153,7 +157,7 @@ fn orbital_debris_is_bomb_destructible_but_cannot_farm_enemy_rewards() {
 #[test]
 fn debris_shot_bounds_follow_its_half_size_mesh() {
     let bank = test_bank(12);
-    for (x, hit) in [(18, true), (19, false)] {
+    for (x, hit) in [(18.0, true), (19.0, false)] {
         let mut game = Game::preview_at_for_test(12);
         game.spawn_actor(
             Spawn {
@@ -163,12 +167,12 @@ fn debris_shot_bounds_follow_its_half_size_mesh() {
                 y: -10,
                 flags: 2,
             },
-            0,
+            0.0,
             &bank,
         );
-        game.actors[0].pos.z = 520;
+        game.actors[0].pos.z = 520.0;
         game.shots[0] = Shot {
-            pos: Vec3 { x, y: 0, z: 480 },
+            pos: Vec3 { x, y: 0.0, z: 480.0 },
             damage: 2,
             kind: 1,
             ..Shot::EMPTY
@@ -189,14 +193,14 @@ fn large_orbital_rocks_still_absorb_lasers_and_missiles_without_damage() {
                 kind: assets::ROCK,
                 hp: 255,
                 pos: Vec3 {
-                    x: 0,
-                    y: -20,
-                    z: 520,
+                    x: 0.0,
+                    y: -20.0,
+                    z: 520.0,
                 },
                 ..Actor::EMPTY
             };
             game.shots[0] = Shot {
-                pos: Vec3 { x: 0, y: 0, z: 500 },
+                pos: Vec3 { x: 0.0, y: 0.0, z: 500.0 },
                 damage: 4,
                 kind: shot_kind,
                 ..Shot::EMPTY
@@ -238,21 +242,24 @@ fn ascent_pitch_levels_out_without_changing_the_controls() {
     let mut game = running();
     game.mode = Mode::Transition;
     set_rail(&mut game, 12 * SECTION_TICKS as u32);
-    for (tick, expected) in [(0, 0), (100, 236), (300, 236), (350, 246), (399, 0)] {
+    // Nose-up 256ths of a turn; the descent's last beat keeps a fifth of one
+    // now that the ramp is continuous.
+    for (tick, expected) in [(0.0, 0.0), (100.0, -20.0), (300.0, -20.0), (350.0, -10.0), (399.0, -0.2)] {
         game.transition_ticks = tick;
-        assert_eq!(game.player_pitch(), expected);
+        crate::assert_near!(game.player_pitch(), crate::math::turns256(expected), 1e-5);
     }
     game.controls.bits = RIGHT | UP;
-    game.transition_ticks = 200;
+    game.transition_ticks = 200.0;
     for _ in 0..10 {
         game.move_player();
     }
-    assert!(game.player.x > 0 && game.player.y > 0);
+    assert!(game.player.x > 0.0 && game.player.y > 0.0);
     // The climb's nose-up pitch adds to the authored ascent.
-    assert!(game.flight.pitch < 0);
-    assert_eq!(
+    assert!(game.flight.pitch < 0.0);
+    crate::assert_near!(
         game.player_pitch(),
-        236u8.wrapping_add((game.flight.pitch >> 8) as u8)
+        game.flight.pitch - crate::math::turns256(20.0),
+        1e-5
     );
 }
 
@@ -273,11 +280,11 @@ fn planar_effects_preserve_ordered_vertices_colors_and_flags() {
             self.0.push(([a, b, c], color, flags));
         }
     }
-    for x in [-32000, -300, 0, 299, 32000] {
-        for y in [-32000, -120, 0, 140, 32000] {
-            for z in [79, 80, 599, 600, 601, 32767] {
+    for x in [-32000.0f32, -300.0, 0.0, 299.0, 32000.0] {
+        for y in [-32000.0f32, -120.0, 0.0, 140.0, 32000.0] {
+            for z in [79.0f32, 80.0, 599.0, 600.0, 601.0, 32767.0] {
                 let p = Vec3 { x, y, z };
-                for r in [-58, -1, 0, 1, 3, 5, 13, 22, 44, 58] {
+                for r in [-58.0f32, -1.0, 0.0, 1.0, 3.0, 5.0, 13.0, 22.0, 44.0, 58.0] {
                     for color in [0, 2, 7, 15] {
                         let left = Vec3 { x: x - r, y, z };
                         let top = Vec3 { x, y: y + r, z };
@@ -295,7 +302,7 @@ fn planar_effects_preserve_ordered_vertices_colors_and_flags() {
                     }
                 }
                 let mut expected = std::vec::Vec::new();
-                for (r, color) in [(13, if z > 600 { 5 } else { 15 }), (10, 5)] {
+                for (r, color) in [(13.0, if z > 600.0 { 5 } else { 15 }), (10.0, 5)] {
                     let left = Vec3 { x: x - r, y, z };
                     let right = Vec3 { x: x + r, y, z };
                     let upper_left = Vec3 { y: y + r, ..left };
@@ -316,8 +323,8 @@ fn planar_effects_preserve_ordered_vertices_colors_and_flags() {
                 // grows with depth so the rim survives projection.
                 let mut expected = std::vec::Vec::new();
                 for ((rx, ry), color) in [
-                    ((13 + ((z >> 6) + 1).max(3), 9 + ((z >> 7) + 1).max(3)), 15),
-                    ((13, 9), 4),
+                    ((13.0 + (z / 64.0 + 1.0).max(3.0), 9.0 + (z / 128.0 + 1.0).max(3.0)), 15),
+                    ((13.0, 9.0), 4),
                 ] {
                     let upper_left = Vec3 {
                         x: x - rx,
@@ -367,7 +374,7 @@ fn purple_bomb_pickups_keep_visible_pale_rims_after_projection_and_packing() {
             for camera_y in [24, 40, 56] {
                 let mut renderer = Renderer::new();
                 renderer.begin(4);
-                bomb_pickup(&mut renderer, Vec3 { x, y: -camera_y, z });
+                bomb_pickup(&mut renderer, Vec3::new(x as f32, -(camera_y as f32), z as f32));
                 renderer.finish();
                 assert_eq!(renderer.dropped, 0);
                 let mut visible_rim = 0;
@@ -412,7 +419,7 @@ fn hostile_shots_are_yellow_and_player_shots_keep_their_weapon_colors() {
         game.shots[0] = Shot {
             kind,
             damage,
-            pos: Vec3 { x: 0, y: 0, z: 400 },
+            pos: Vec3 { x: 0.0, y: 0.0, z: 400.0 },
             ..Shot::EMPTY
         };
         let mut colors = Colors::default();
@@ -420,7 +427,7 @@ fn hostile_shots_are_yellow_and_player_shots_keep_their_weapon_colors() {
             sink: &mut colors,
             count: 0,
             limit: 174,
-            camera_y: 0,
+            camera_y: 0.0,
             color_override: 0,
             extra_flags: 0,
         };
@@ -577,11 +584,11 @@ fn menu_soundtrack_navigates_campaign_order_without_changing_the_scene() {
     use crate::digital::Track;
     fn scene(mode: Mode) -> Game {
         let mut game = Game::new();
-        game.reset_scene(mode, 6, 300);
-        game.ticks = 1234;
-        game.menu_ticks = 123;
-        game.player.x = 37;
-        game.player.y = -22;
+        game.reset_scene(mode, 6, 300.0);
+        game.ticks = 1234.0;
+        game.menu_ticks = 123.0;
+        game.player.x = 37.0;
+        game.player.y = -22.0;
         game.actors[0] = enemy(assets::FIGHTER, 30, 10, 500);
         game.controls.flags |= FIRE_ARMED;
         game
@@ -681,7 +688,7 @@ fn menu_music_selection_survives_scene_and_run_resets_until_reload() {
         assert_eq!(game.menu_music_override(), *track as u8);
         let cue = game.music_state();
         for stage in [0, 1, 6, 10, 12, 14, 16] {
-            game.reset_scene(Mode::Attract, stage, 0);
+            game.reset_scene(Mode::Attract, stage, 0.0);
             assert_eq!(game.music_state(), cue);
             assert_eq!(game.menu_music_override(), *track as u8);
             assert!(game.menu_soundtrack_enabled());
@@ -694,7 +701,7 @@ fn menu_music_selection_survives_scene_and_run_resets_until_reload() {
         assert_eq!(game.music_state(), MusicState::Defeat);
         assert_eq!(game.menu_music_override(), 255);
         game.reset_run();
-        game.reset_scene(Mode::Title, 0, 0);
+        game.reset_scene(Mode::Title, 0, 0.0);
         assert_eq!(game.music_state(), cue);
         assert_eq!(game.menu_music_override(), *track as u8);
         assert!(game.menu_soundtrack_enabled());
@@ -790,20 +797,44 @@ fn mission_segment(index: u8) -> [u8; assets::SEGMENT_SIZE] {
 fn running() -> Game {
     let mut game = Game::new();
     game.reset_run();
-    game.invulnerability = 0;
+    game.invulnerability = 0.0;
     game
 }
 /// Position hand-built fixtures using the explicit stage identity introduced
 /// by the campaign. Transition fixtures remain attached to the outgoing stage.
-fn set_rail(game: &mut Game, ticks: impl TryInto<u32>) {
-    let ticks = ticks.try_into().ok().unwrap();
+trait RailTicks {
+    fn rail_ticks(self) -> u32;
+}
+impl RailTicks for u32 {
+    fn rail_ticks(self) -> u32 {
+        self
+    }
+}
+impl RailTicks for i32 {
+    fn rail_ticks(self) -> u32 {
+        self.try_into().unwrap()
+    }
+}
+impl RailTicks for u16 {
+    fn rail_ticks(self) -> u32 {
+        self.into()
+    }
+}
+impl RailTicks for f32 {
+    fn rail_ticks(self) -> u32 {
+        assert!(self >= 0.0 && self.fract() == 0.0, "whole rail units: {self}");
+        self as u32
+    }
+}
+fn set_rail(game: &mut Game, ticks: impl RailTicks) {
+    let ticks = ticks.rail_ticks();
     let position = if game.mode == Mode::Transition {
         ticks.saturating_sub(1)
     } else {
         ticks
     };
     game.stage_id = (position / SECTION_TICKS as u32).min((assets::SEGMENT_COUNT - 1) as u32) as u8;
-    game.stage_ticks = (ticks - game.stage_id as u32 * SECTION_TICKS as u32) as u16;
+    game.stage_ticks = (ticks - game.stage_id as u32 * SECTION_TICKS as u32) as f32;
     game.stage_info = assets::preview_stage_info(game.stage_id);
 }
 /// Samples at a millisecond instant; wider values wrap like the 16-bit clock.
@@ -841,9 +872,10 @@ fn scenic_bridges_add_exactly_eight_seconds_and_keep_the_outgoing_checkpoint() {
         let bytes = empty_segment(outgoing);
         let segment = Segment::new(&bytes).unwrap();
         game.tick(&segment, &test_bank(game.segment_index()));
-        for elapsed in 0..TRANSITION_TICKS {
+        for elapsed in 0..TRANSITION_TICKS as u16 {
+            let elapsed = f32::from(elapsed);
             assert_eq!(game.transition_progress(), Some((outgoing, elapsed)));
-            assert_eq!(game.hud().distance, SECTION_TICKS * 8);
+            assert_eq!(game.hud().distance, SECTION_TICKS as u16 * 8);
             assert_eq!(game.segment_index(), outgoing);
             assert_eq!(
                 game.music_state(),
@@ -853,7 +885,7 @@ fn scenic_bridges_add_exactly_eight_seconds_and_keep_the_outgoing_checkpoint() {
                     cue
                 }
             );
-            assert_eq!(game.scenery_ticks(), before_scene + elapsed + 1);
+            assert_eq!(game.scenery_ticks(), before_scene + elapsed + 1.0);
             game.damage_player(100);
             assert_eq!(
                 (game.shield, game.score, game.lives, game.bombs),
@@ -863,15 +895,15 @@ fn scenic_bridges_add_exactly_eight_seconds_and_keep_the_outgoing_checkpoint() {
         }
         assert_eq!(game.mode, Mode::Playing);
         assert_eq!(game.segment_index(), outgoing + 1);
-        assert_eq!(game.stage_ticks, 0);
-        assert_eq!(game.scenery_ticks(), 0);
+        assert_eq!(game.stage_ticks, 0.0);
+        assert_eq!(game.scenery_ticks(), 0.0);
         assert_eq!((game.spawn_segment, game.spawn_cursor), (outgoing + 1, 0));
         assert_eq!(
             (game.bosses[0].left, game.bosses[0].right, game.bosses[0].core),
             (40, 40, 120)
         );
         game.tick(&segment, &test_bank(game.segment_index())); // A stale outgoing view cannot spawn encounters.
-        assert_eq!((game.stage_ticks, game.spawn_cursor), (1, 0));
+        assert_eq!((game.stage_ticks, game.spawn_cursor), (1.0, 0));
         let mut incoming = empty_segment(outgoing + 1);
         incoming[7] = 1;
         incoming[18] = assets::FIGHTER; // An encounter at local distance zero.
@@ -882,8 +914,8 @@ fn scenic_bridges_add_exactly_eight_seconds_and_keep_the_outgoing_checkpoint() {
             game.actors.iter().filter(|actor| actor.kind != 0).count(),
             1
         );
-        let expected_z = 1784 - test_bank(outgoing + 1).enemy(1).speed as i16;
-        assert!((expected_z - 64..=expected_z + 63).contains(&game.actors[0].pos.z));
+        let expected_z = 1784.0 - f32::from(test_bank(outgoing + 1).enemy(1).speed);
+        assert!((expected_z - 64.0..=expected_z + 63.0).contains(&game.actors[0].pos.z));
         game.tick(&incoming, &test_bank(game.segment_index()));
         assert_eq!(
             game.actors.iter().filter(|actor| actor.kind != 0).count(),
@@ -896,9 +928,9 @@ fn crossing_exit_exposes_incoming_host_metadata_before_the_next_tick() {
     for outgoing in 0..assets::SEGMENT_COUNT - 1 {
         let mut game = running();
         set_rail(&mut game, (outgoing as u32 + 1) * SECTION_TICKS as u32 - 1);
-        game.stage_ticks += 1;
+        game.stage_ticks += 1.0;
         game.mode = Mode::Transition;
-        game.transition_ticks = TRANSITION_TICKS - 1;
+        game.transition_ticks = TRANSITION_TICKS - 1.0;
         game.boss_started = game.stage_info.boss_kind != 0;
         game.boss_defeated = game.boss_started;
         let bytes = empty_segment(outgoing);
@@ -924,7 +956,7 @@ fn crossing_exit_exposes_incoming_host_metadata_before_the_next_tick() {
 #[test]
 fn bridge_entry_removes_hostiles_before_live_bombs_and_keeps_player_projectiles() {
     let mut game = running();
-    set_rail(&mut game, SECTION_TICKS - 1);
+    set_rail(&mut game, SECTION_TICKS - 1.0);
     game.actors[0] = enemy(assets::FIGHTER, 0, 0, 180);
     game.shots[0] = Shot {
         pos: game.player,
@@ -934,9 +966,9 @@ fn bridge_entry_removes_hostiles_before_live_bombs_and_keeps_player_projectiles(
     };
     game.shots[1] = Shot {
         pos: Vec3 {
-            x: 60,
-            y: 10,
-            z: 400,
+            x: 60.0,
+            y: 10.0,
+            z: 400.0,
         },
         kind: 3,
         damage: 4,
@@ -955,14 +987,14 @@ fn bridge_entry_removes_hostiles_before_live_bombs_and_keeps_player_projectiles(
     assert!(game.actors.iter().all(|actor| actor.kind == 0));
     assert!(game.shots.iter().all(|shot| shot.kind != 2));
     assert!(game.pickups.iter().all(|pickup| pickup.kind == 0));
-    assert_eq!(game.shots[1].pos.z, 432);
+    assert_eq!(game.shots[1].pos.z, 432.0);
     assert_eq!(game.shots[1].kind, 3);
     assert_eq!(
         game.missile_target(game.player, &mut 0, &test_bank(game.segment_index())),
         None
     );
     assert_eq!((game.shield, game.score, game.bombs), (100, 0, 2));
-    assert!(game.explosions.iter().any(|explosion| explosion.ticks != 0));
+    assert!(game.explosions.iter().any(|explosion| explosion.ticks != 0.0));
     assert_eq!(game.take_presentation_event(), PresentationEvent::Bomb);
 }
 #[test]
@@ -970,11 +1002,11 @@ fn all_controls_and_double_taps_behave_identically_across_both_bridge_seams() {
     for entering in [true, false] {
         let mut game = running();
         if entering {
-            set_rail(&mut game, SECTION_TICKS - 2);
+            set_rail(&mut game, SECTION_TICKS - 2.0);
         } else {
             game.mode = Mode::Transition;
             set_rail(&mut game, SECTION_TICKS);
-            game.transition_ticks = TRANSITION_TICKS - 2;
+            game.transition_ticks = TRANSITION_TICKS - 2.0;
         }
         let mut reference = running();
         set_rail(&mut reference, 1000);
@@ -1025,7 +1057,7 @@ fn all_controls_and_double_taps_behave_identically_across_both_bridge_seams() {
             assert!(game.pop_audio().is_none());
         }
         assert_eq!(game.bombs, 2);
-        assert!(game.roll_ticks > 0);
+        assert!(game.roll_ticks > 0.0);
     }
 }
 #[test]
@@ -1042,15 +1074,15 @@ fn all_eighteen_checkpoints_restore_stage_encounters_and_bosses_after_repeated_d
             game.spawn_cursor = 20;
             game.actors[0] = enemy(assets::FIGHTER, 0, 0, 800);
             game.shots[0].kind = 2;
-            game.invulnerability = 0;
+            game.invulnerability = 0.0;
             game.damage_player(100);
             assert_eq!(game.mode, Mode::Respawning);
             assert_eq!(game.lives, remaining);
             game.respawn();
             assert_eq!(game.stage_id, stage);
             assert_eq!(game.stage_info, assets::preview_stage_info(stage));
-            assert_eq!(game.stage_ticks, 0);
-            assert_eq!(game.scenery_ticks(), 0);
+            assert_eq!(game.stage_ticks, 0.0);
+            assert_eq!(game.scenery_ticks(), 0.0);
             assert_eq!((game.spawn_segment, game.spawn_cursor), (stage, 0));
             assert_eq!(
                 (game.bosses[0].left, game.bosses[0].right, game.bosses[0].core),
@@ -1113,7 +1145,7 @@ fn all_boss_gates_start_on_time_and_allow_early_or_late_kills() {
                 }
                 assert_eq!(game.mode, Mode::Playing);
                 assert_eq!(game.stage_ticks, SECTION_TICKS);
-                assert_eq!(game.ticks, animation + 80);
+                assert_eq!(game.ticks, animation + 80.0);
                 assert!(
                     game.bosses[0].pos.z < before_z,
                     "combat keeps advancing while the route is held"
@@ -1125,7 +1157,7 @@ fn all_boss_gates_start_on_time_and_allow_early_or_late_kills() {
             }
             if stage == 17 {
                 for _ in 0..2 {
-                    while game.boss_split_ticks != 0 { game.tick(&segment, &bank); }
+                    while game.boss_split_ticks != 0.0 { game.tick(&segment, &bank); }
                     for boss in &mut game.bosses { boss.left = 0; boss.right = 0; boss.core = 0; }
                     game.check_boss_death();
                 }
@@ -1168,7 +1200,7 @@ fn act_clear_awards_a_life_without_repeating_the_boss_refill() {
             game.shield = 72;
             game.bombs = 0;
             game.lives = 1;
-            for _ in 0..TRANSITION_TICKS {
+            for _ in 0..TRANSITION_TICKS as u32 {
                 game.tick(&segment, &bank);
             }
             assert_eq!(
@@ -1201,7 +1233,7 @@ fn every_boss_refills_immediately_once_by_projectile_or_finishing_bomb() {
             game.bosses[0].left = 0;
             game.bosses[0].right = 0;
             game.bosses[0].core = if use_bomb { 8 } else { 4 };
-            game.bosses[0].pos.z = 680;
+            game.bosses[0].pos.z = 680.0;
             game.shield = 17;
             game.bombs = 1;
             game.lives = 2;
@@ -1213,7 +1245,7 @@ fn every_boss_refills_immediately_once_by_projectile_or_finishing_bomb() {
                 game.bomb(&bank);
             } else {
                 game.shots[0] = Shot {
-                    pos: Vec3 { x: 0, y: 0, z: 450 },
+                    pos: Vec3 { x: 0.0, y: 0.0, z: 450.0 },
                     kind: 1,
                     damage: 4,
                     ..Shot::EMPTY
@@ -1222,7 +1254,7 @@ fn every_boss_refills_immediately_once_by_projectile_or_finishing_bomb() {
             }
             assert_eq!(game.boss_defeated, stage != 17, "stage {stage}, bomb {use_bomb}");
             let reward = if stage == 17 { 0 } else { units(5000) };
-            if stage == 17 { assert_eq!((game.boss_phase, game.boss_split_ticks), (1, 50)); }
+            if stage == 17 { assert_eq!((game.boss_phase, game.boss_split_ticks), (1, 50.0)); }
             assert_eq!(
                 (game.shield, game.bombs, game.lives, game.score),
                 (100, 3, 2, reward)
@@ -1260,12 +1292,12 @@ fn each_boss_has_a_distinct_side_and_exposed_core_attack() {
         [(3, 50, 1, 50, 2), (7, 45, 3, 45, 1), (11, 40, 2, 25, 1)]
     {
         let mut game = running();
-        set_rail(&mut game, stage * SECTION_TICKS + BOSS_START_TICKS);
-        game.bosses[0].pos.z = 680;
-        game.ticks = rate - 1;
+        set_rail(&mut game, stage as f32 * SECTION_TICKS + BOSS_START_TICKS);
+        game.bosses[0].pos.z = 680.0;
+        game.ticks = rate as f32 - 1.0;
         game.update_boss();
         assert!(game.shots.iter().all(|shot| shot.kind == 0));
-        game.ticks = rate;
+        game.ticks = rate as f32;
         game.update_boss();
         assert_eq!(
             game.shots.iter().filter(|shot| shot.kind == 2).count(),
@@ -1278,17 +1310,23 @@ fn each_boss_has_a_distinct_side_and_exposed_core_attack() {
         }
         if stage == 7 {
             let mut dx: std::vec::Vec<_> = game.shots[..3].iter().map(|shot| shot.dx).collect();
-            dx.sort();
-            assert_eq!([dx[1] - dx[0], dx[2] - dx[1]], [2, 2]);
+            dx.sort_by(f32::total_cmp);
+            // The fan spreads two units a beat either side of the aimed shot,
+            // within the hostile shots' 8-unit sideways limit. The aim from
+            // the right pylon is now continuous (-6.26, formerly truncated to
+            // -6), so the outer inward shot meets that limit.
+            crate::assert_near!(dx[0], (dx[1] - 2.0).max(-8.0), 1e-4);
+            crate::assert_near!(dx[2], (dx[1] + 2.0).min(8.0), 1e-4);
+            assert!(dx[0] < dx[1] && dx[1] < dx[2], "three distinct fan shots: {dx:?}");
             assert!(
-                dx[1] < 0,
+                dx[1] < 0.0,
                 "the fan aims inward from the right reactor pylon"
             );
         }
         game.shots.fill(Shot::EMPTY);
         game.bosses[0].left = 0;
         game.bosses[0].right = 0;
-        game.ticks = core_rate;
+        game.ticks = core_rate as f32;
         game.update_boss();
         assert_eq!(
             game.shots.iter().filter(|shot| shot.kind == 2).count(),
@@ -1296,32 +1334,32 @@ fn each_boss_has_a_distinct_side_and_exposed_core_attack() {
         );
         assert!(game.shots[..core_shots]
             .iter()
-            .all(|shot| shot.pos.z == 480));
+            .all(|shot| shot.pos.z == 480.0));
     }
 }
 #[test]
 fn checkpoints_and_carrier_start_use_combat_distance_after_bridges() {
     let banks = [empty_segment(10), empty_segment(11)];
     let mut before = running();
-    set_rail(&mut before, SECTION_TICKS * 11 - 1);
+    set_rail(&mut before, SECTION_TICKS * 11.0 - 1.0);
     before.damage_player(100);
     before.respawn();
-    assert_eq!(before.stage_ticks, 0);
-    assert_eq!(before.scenery_ticks(), 0);
+    assert_eq!(before.stage_ticks, 0.0);
+    assert_eq!(before.scenery_ticks(), 0.0);
     let mut game = running();
-    set_rail(&mut game, SECTION_TICKS * 11 - 1);
+    set_rail(&mut game, SECTION_TICKS * 11.0 - 1.0);
     game.tick(
         &Segment::new(&banks[0]).unwrap(),
         &test_bank(game.segment_index()),
     );
-    for _ in 0..TRANSITION_TICKS {
+    for _ in 0..TRANSITION_TICKS as u32 {
         game.tick(
             &Segment::new(&banks[0]).unwrap(),
             &test_bank(game.segment_index()),
         );
         assert!(!game.boss_started);
     }
-    for _ in 0..BOSS_START_TICKS - 1 {
+    for _ in 0..BOSS_START_TICKS as u32 - 1 {
         game.tick(
             &Segment::new(&banks[1]).unwrap(),
             &test_bank(game.segment_index()),
@@ -1336,9 +1374,9 @@ fn checkpoints_and_carrier_start_use_combat_distance_after_bridges() {
     assert_eq!(game.stage_ticks, BOSS_START_TICKS);
     game.damage_player(100);
     game.respawn();
-    assert_eq!(game.stage_ticks, 0);
+    assert_eq!(game.stage_ticks, 0.0);
     assert_eq!(game.transition_progress(), None);
-    assert_eq!(game.scenery_ticks(), 0);
+    assert_eq!(game.scenery_ticks(), 0.0);
     set_rail(&mut game, MISSION_TICKS - 1);
     game.boss_defeated = true;
     game.tick(
@@ -1348,7 +1386,7 @@ fn checkpoints_and_carrier_start_use_combat_distance_after_bridges() {
     assert_eq!(game.mode, Mode::Victory);
     assert_eq!(game.scenery_ticks(), SECTION_TICKS);
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct TerrainCapture {
     faces: [([Vec3; 3], u8); 54],
     count: usize,
@@ -1439,11 +1477,11 @@ fn terrain_keeps_the_flight_lane_flat_within_its_face_budget() {
             for (points, color) in surface {
                 assert!(*color < 16);
                 for point in points {
-                    if point.x.abs() <= 145 {
-                        let guide = matches!(style, 2 | 6 | 7) && matches!(point.x.abs(), 95 | 100);
-                        assert_eq!(point.y, if guide { -103 } else { -105 });
+                    if point.x.abs() <= 145.0 {
+                        let guide = matches!(style, 2 | 6 | 7) && matches!(point.x.abs(), 95.0 | 100.0);
+                        assert_eq!(point.y, if guide { -103.0 } else { -105.0 });
                     } else {
-                        raised |= point.y > -105;
+                        raised |= point.y > -105.0;
                     }
                 }
             }
@@ -1464,7 +1502,7 @@ fn adjacent_terrain_bands_share_exact_edges() {
             for band in 0..3 {
                 let left = &scene.faces[band * faces_per_band..(band + 1) * faces_per_band];
                 let right = &scene.faces[(band + 1) * faces_per_band..(band + 2) * faces_per_band];
-                let shared_z = 40 + (band as i16 + 1) * 512 - ((ticks & 63) * 8) as i16;
+                let shared_z = 40.0 + (band as f32 + 1.0) * 512.0 - ((ticks & 63) * 8) as f32;
                 for (from, to) in [(left, right), (right, left)] {
                     let mut shared = 0;
                     for point in from.iter().flat_map(|face| face.0.iter()) {
@@ -1515,12 +1553,12 @@ fn clouds_remain_in_the_sky_behind_scenery_with_shared_facet_edges() {
             assert!(CLOUD_COLORS[theme as usize].contains(&color));
             for point in points {
                 assert!(
-                    point.z > 2400,
+                    point.z > 2400.0,
                     "clouds must be behind gameplay and mountains"
                 );
                 let (_, screen_y) = crate::projection::project(point);
                 assert!(
-                        (24..90).contains(&screen_y),
+                        (24.0..90.0).contains(&screen_y),
                         "cloud must stay above the horizon and below attract labels: theme {theme}, point {point:?}, screen {screen_y}"
                     );
             }
@@ -1574,18 +1612,19 @@ fn backdrop_screen_geometry_follows_only_the_sky_parallax_across_camera_modes() 
         Mode::Victory,
         Mode::GameOver,
     ] {
-        for player_y in [-65, -1, 0, 1, 65] {
+        for player_y in [-65.0f32, -1.0, 0.0, 1.0, 65.0] {
             for ticks in (0..12).flat_map(|stage| {
+                let stage = stage as f32;
                 [
                     stage * SECTION_TICKS,
-                    stage * SECTION_TICKS + 31,
-                    (stage + 1) * SECTION_TICKS - 1,
+                    stage * SECTION_TICKS + 31.0,
+                    (stage + 1.0) * SECTION_TICKS - 1.0,
                 ]
             }) {
                 let mut game = Game::new();
                 game.mode = mode;
                 game.player.y = player_y;
-                game.player.x = if player_y < 0 { -100 } else { 100 };
+                game.player.x = if player_y < 0.0 { -100.0 } else { 100.0 };
                 set_rail(&mut game, ticks);
                 game.ticks = ticks;
                 let theme = game.stage_info.theme;
@@ -1593,11 +1632,11 @@ fn backdrop_screen_geometry_follows_only_the_sky_parallax_across_camera_modes() 
                 // only its separate parallax offset reaches these faces.
                 let [dx, dy] = game.sky_parallax();
                 if matches!(mode, Mode::Title | Mode::Attract) {
-                    assert!((-64..=64).contains(&dx));
-                    assert!((-8..=8).contains(&dy));
+                    assert!((-64.0..=64.0).contains(&dx));
+                    assert!((-8.0..=8.0).contains(&dy));
                 } else {
-                    assert_eq!([dx, dy], [game.player.x, player_y >> 1]);
-                    assert_eq!(game.scenery_camera_y(), 40 + player_y / 4);
+                    assert_eq!([dx, dy], [game.player.x, player_y / 2.0]);
+                    assert_eq!(game.scenery_camera_y(), 40.0 + player_y / 4.0);
                 }
                 let expected: [_; 14] = core::array::from_fn(|face| {
                     let (points, color) = backdrop_face(theme, face as u8);
@@ -1629,9 +1668,9 @@ fn clouds_are_visible_and_nearer_geometry_occludes_them() {
         let mut renderer = crate::render::Renderer::new();
         let (cloud, color) = backdrop_face(theme, 8);
         let near = cloud.map(|p| Vec3 {
-            x: p.x / 2,
-            y: p.y / 2,
-            z: p.z / 2,
+            x: p.x / 2.0,
+            y: p.y / 2.0,
+            z: p.z / 2.0,
         });
         // Submit the nearer triangle first to exercise the depth sort.
         renderer.triangle(near[0], near[1], near[2], 6, 0);
@@ -1671,7 +1710,7 @@ fn section_themes_are_distinct_compact_and_keep_all_backdrop_facets_cacheable() 
     let bank = AssetBank::new(&bytes).unwrap();
     for theme in 0..assets::FIRST_ORBITAL_THEME {
         let mut game = running();
-        set_rail(&mut game, theme_stage(theme) as u16 * SECTION_TICKS + 500);
+        set_rail(&mut game, theme_stage(theme) as f32 * SECTION_TICKS + 500.0);
         assert_eq!(game.sky_color(), SKY_COLORS[theme as usize]);
         let colors = [
             game.sky_color(),
@@ -1756,11 +1795,11 @@ fn gameplay_backdrop_drifts_opposite_to_the_ship_while_terrain_stays_fixed() {
         // scenery must be identical while every backdrop face shifts left.
         let mut centered = Game::preview_at_for_test(stage);
         let mut moved = Game::preview_at_for_test(stage);
-        centered.player.y = -64;
-        moved.player.x = 100;
-        moved.player.y = -64;
-        assert_eq!(centered.sky_parallax(), [0, -32]);
-        assert_eq!(moved.sky_parallax(), [100, -32]);
+        centered.player.y = -64.0;
+        moved.player.x = 100.0;
+        moved.player.y = -64.0;
+        assert_eq!(centered.sky_parallax(), [0.0, -32.0]);
+        assert_eq!(moved.sky_parallax(), [100.0, -32.0]);
         let mut before = Capture::default();
         centered.render_scenery(&mut before, &segment);
         let mut after = Capture::default();
@@ -1772,7 +1811,7 @@ fn gameplay_backdrop_drifts_opposite_to_the_ship_while_terrain_stays_fixed() {
             let backdrop = old.2 & STATIC_SKY != 0;
             for (a, b) in old.0.iter().zip(&new.0) {
                 if backdrop {
-                    assert_eq!((b.x, b.y, b.z), (a.x - 100, a.y, a.z), "stage {stage}");
+                    assert_eq!((b.x, b.y, b.z), (a.x - 100.0, a.y, a.z), "stage {stage}");
                 } else {
                     assert_eq!(a, b, "stage {stage}: terrain or scenery drifted");
                 }
@@ -1783,7 +1822,7 @@ fn gameplay_backdrop_drifts_opposite_to_the_ship_while_terrain_stays_fixed() {
         // Climbing lowers the backdrop (the camera also rises, moving terrain).
         let level = Game::preview_at_for_test(stage);
         let mut climbing = Game::preview_at_for_test(stage);
-        climbing.player.y = 64;
+        climbing.player.y = 64.0;
         let mut before = Capture::default();
         level.render_scenery(&mut before, &segment);
         let mut after = Capture::default();
@@ -1791,7 +1830,7 @@ fn gameplay_backdrop_drifts_opposite_to_the_ship_while_terrain_stays_fixed() {
         for (old, new) in before.0.iter().zip(&after.0) {
             if old.2 & STATIC_SKY != 0 {
                 for (a, b) in old.0.iter().zip(&new.0) {
-                    assert_eq!((b.x, b.y, b.z), (a.x, a.y - 32, a.z), "stage {stage}");
+                    assert_eq!((b.x, b.y, b.z), (a.x, a.y - 32.0, a.z), "stage {stage}");
                 }
             }
         }
@@ -1799,40 +1838,48 @@ fn gameplay_backdrop_drifts_opposite_to_the_ship_while_terrain_stays_fixed() {
 }
 #[test]
 fn menu_camera_sways_gently_without_following_the_player() {
-    for (mode, base) in [(Mode::Title, 0), (Mode::Attract, 40)] {
+    for (mode, base) in [(Mode::Title, 0.0f32), (Mode::Attract, 40.0)] {
         let mut game = Game::new();
         game.mode = mode;
-        let mut minimum = [i16::MAX; 3];
-        let mut maximum = [i16::MIN; 3];
-        let mut previous = [base, 0, 0];
+        let mut minimum = [f32::MAX; 3];
+        let mut maximum = [f32::MIN; 3];
+        let mut previous = [base, 0.0, 0.0];
         for tick in 0..=1024 {
-            game.ticks = tick;
-            game.player.x = -100;
-            game.player.y = -65;
+            game.ticks = tick as f32;
+            game.player.x = -100.0;
+            game.player.y = -65.0;
             let [dx, dy] = game.sky_parallax();
             let current = [game.scenery_camera_y(), dx, dy];
-            game.player.x = 100;
-            game.player.y = 65;
+            game.player.x = 100.0;
+            game.player.y = 65.0;
             assert_eq!(game.scenery_camera_y(), current[0]);
             assert_eq!(game.sky_parallax(), [dx, dy]);
             for axis in 0..3 {
                 minimum[axis] = minimum[axis].min(current[axis]);
                 maximum[axis] = maximum[axis].max(current[axis]);
                 assert!(
-                    (current[axis] - previous[axis]).abs() <= [1, 2, 1][axis],
+                    (current[axis] - previous[axis]).abs() <= [1.0, 2.0, 1.0][axis],
                     "abrupt menu camera step: {mode:?}, tick {tick}, axis {axis}"
                 );
             }
             previous = current;
         }
-        assert_eq!(minimum, [base - 4, -64, -8]);
-        assert_eq!(maximum, [base + 4, 64, 8]);
-        assert_eq!(previous, [base, 0, 0]);
-        game.ticks = u16::MAX;
-        assert!((game.scenery_camera_y() - base).abs() <= 1);
+        // The continuous sine reaches its extremes on whole beats.
+        for (axis, (low, high)) in [(base - 4.0, base + 4.0), (-64.0, 64.0), (-8.0, 8.0)]
+            .into_iter()
+            .enumerate()
+        {
+            crate::assert_near!(minimum[axis], low, 1e-3);
+            crate::assert_near!(maximum[axis], high, 1e-3);
+        }
+        crate::assert_near!(previous[0], base, 1e-3);
+        crate::assert_near!(previous[1], 0.0, 1e-3);
+        crate::assert_near!(previous[2], 0.0, 1e-3);
+        game.ticks = f32::from(u16::MAX);
+        assert!((game.scenery_camera_y() - base).abs() <= 1.0);
         let [dx, dy] = game.sky_parallax();
         assert!(
-            dx.abs() <= 2 && dy.abs() <= 1,
+            dx.abs() <= 2.0 && dy.abs() <= 1.0,
             "clock wrap must stay smooth"
         );
     }
@@ -1867,13 +1914,13 @@ fn menu_camera_moves_foreground_and_terrain_together() {
         game.render_scenery(&mut scenery, &segment);
         assert!(!foreground.0.is_empty());
         let base_camera = game.scenery_camera_y();
-        for tick in [256, 768] {
+        for tick in [256.0, 768.0] {
             // Hold simulation geometry fixed; these phases also preserve the
             // title ship's exhaust animation while the camera rises and falls.
             game.ticks = tick;
             let camera_delta = game.scenery_camera_y() - base_camera;
             let [dx, dy] = game.sky_parallax();
-            assert_ne!(camera_delta, 0);
+            assert_ne!(camera_delta, 0.0);
             let mut moved_foreground = Capture::default();
             let mut moved_scenery = Capture::default();
             game.render_foreground(&mut moved_foreground, &bank, 174);
@@ -1889,16 +1936,17 @@ fn menu_camera_moves_foreground_and_terrain_together() {
                     let [shift_x, shift_y] = if backdrop {
                         [dx, dy]
                     } else {
-                        [0, camera_delta]
+                        [0.0, camera_delta]
                     };
                     for (a, b) in old.0.iter().zip(&new.0) {
-                        assert_eq!(
+                        crate::assert_vec_near!(
                             *b,
                             Vec3 {
                                 x: a.x - shift_x,
                                 y: a.y - shift_y,
                                 z: a.z,
                             },
+                            1e-3,
                             "camera mismatch: {mode:?}, tick {tick}, backdrop {backdrop}"
                         );
                     }
@@ -1913,27 +1961,27 @@ fn title_activity_keeps_camera_time_but_scene_cuts_restore_neutral_framing() {
     let segment = Segment::new(&bytes).unwrap();
     let bank = test_bank(0);
     let mut game = Game::new();
-    game.ticks = 255;
-    game.menu_ticks = 400;
+    game.ticks = 255.0;
+    game.menu_ticks = 400.0;
     sample(&mut game, RIGHT, 100);
     game.tick(&segment, &bank);
     assert_eq!(game.mode, Mode::Title);
-    assert_eq!((game.ticks, game.menu_ticks), (256, 0));
-    assert_ne!(game.scenery_camera_y(), 0);
-    assert_ne!(game.sky_parallax(), [0, 0]);
+    assert_eq!((game.ticks, game.menu_ticks), (256.0, 0.0));
+    assert_ne!(game.scenery_camera_y(), 0.0);
+    assert_ne!(game.sky_parallax(), [0.0, 0.0]);
 
     sample(&mut game, 0, 120);
-    game.menu_ticks = ATTRACT_TICKS - 1;
+    game.menu_ticks = ATTRACT_TICKS - 1.0;
     game.tick(&segment, &bank);
     assert_eq!(game.mode, Mode::Attract);
-    assert_eq!(game.scenery_camera_y(), 40);
-    assert_eq!(game.sky_parallax(), [0, 0]);
-    game.ticks = 256;
-    game.menu_ticks = ATTRACT_TICKS - 1;
+    assert_eq!(game.scenery_camera_y(), 40.0);
+    assert_eq!(game.sky_parallax(), [0.0, 0.0]);
+    game.ticks = 256.0;
+    game.menu_ticks = ATTRACT_TICKS - 1.0;
     game.tick(&segment, &bank);
     assert_eq!((game.mode, game.stage_id), (Mode::Attract, 1));
-    assert_eq!(game.scenery_camera_y(), 40);
-    assert_eq!(game.sky_parallax(), [0, 0]);
+    assert_eq!(game.scenery_camera_y(), 40.0);
+    assert_eq!(game.sky_parallax(), [0.0, 0.0]);
 }
 #[test]
 fn lowered_horizons_overlap_terrain_at_every_scroll_phase_and_camera_extreme() {
@@ -1951,7 +1999,7 @@ fn lowered_horizons_overlap_terrain_at_every_scroll_phase_and_camera_extreme() {
         }
         rows
     }
-    let mut worst = (0i16, 0, 0, 0, 0, 0, 0);
+    let mut worst = (0i16, 0, 0, 0.0f32, 0, 0, 0);
     for theme in 0..assets::FIRST_ORBITAL_THEME {
         // The cave deliberately leaves a dark interior between its roof and
         // floor. Its enclosing silhouette is checked separately below.
@@ -1963,10 +2011,10 @@ fn lowered_horizons_overlap_terrain_at_every_scroll_phase_and_camera_extreme() {
         // (sky_parallax): a climbing camera lowers the backdrop, a diving one
         // raises it toward the terrain.
         for (camera_y, parallax_y) in [
-            (0, 0),
-            (scene_camera_y(Mode::Playing, -65, 0), -65 >> 1),
-            (40, 0),
-            (scene_camera_y(Mode::Playing, 65, 0), 65 >> 1),
+            (0.0, 0.0),
+            (scene_camera_y(Mode::Playing, -65.0, 0.0), -65.0 / 2.0),
+            (40.0, 0.0),
+            (scene_camera_y(Mode::Playing, 65.0, 0.0), 65.0 / 2.0),
         ] {
             let mut horizon = crate::render::Renderer::new();
             for face in 0..5 {
@@ -1974,10 +2022,10 @@ fn lowered_horizons_overlap_terrain_at_every_scroll_phase_and_camera_extreme() {
                 assert_ne!(color, SKY_COLORS[theme as usize]);
                 assert!(points
                     .iter()
-                    .any(|point| point.y == -544 - BACKDROP_CAMERA_Y));
+                    .any(|point| point.y == -544.0 - BACKDROP_CAMERA_Y));
                 assert!(points
                     .iter()
-                    .all(|point| point.z == 2350 && point.y >= -544 - BACKDROP_CAMERA_Y));
+                    .all(|point| point.z == 2350.0 && point.y >= -544.0 - BACKDROP_CAMERA_Y));
                 let points = points.map(|point| Vec3 {
                     y: point.y - parallax_y,
                     ..point
@@ -2042,36 +2090,28 @@ fn crystal_cave_has_an_unbroken_roof_side_walls_and_visible_hanging_crystals() {
         let points: Vec<_> = (0..3)
             .flat_map(|facet| backdrop_face(4, 5 + cluster * 3 + facet).0)
             .collect();
-        let left_root = *points.iter().min_by_key(|p| p.x).unwrap();
-        let right_root = *points.iter().max_by_key(|p| p.x).unwrap();
+        let left_root = *points.iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        let right_root = *points.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         for root in [left_root, right_root] {
             let (x, y) = crate::projection::project(root);
             assert_eq!(silhouette[y as usize * 160 + x as usize], 1);
         }
-        let tip = *points.iter().min_by_key(|p| p.y).unwrap();
+        let tip = *points.iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
         let (tip_x, tip_y) = crate::projection::project(tip);
         assert_eq!(silhouette[tip_y as usize * 160 + tip_x as usize], 0);
-        assert!(tip_y >= 60, "crystals must visibly hang into the opening");
+        assert!(tip_y >= 60.0, "crystals must visibly hang into the opening");
     }
 }
 #[test]
 fn resident_state_fits_budget() {
     assert_eq!(core::mem::size_of::<PresentationEvent>(), 1);
-    // Host C alignment and its eight-byte pointer add bytes relative to the
-    // byte-aligned MOS layout. The native compile-time assertion and ELF
-    // audit enforce 768. The 120 Hz `Tempo` exists only on the host.
-    let alignment_padding = if false { 0 } else { 24 };
-    let host_only = core::mem::size_of::<super::Tempo>();
-    assert!(
-        core::mem::size_of::<Game>() <= 768 + alignment_padding + host_only,
-        "{}",
-        core::mem::size_of::<Game>()
-    );
+    // The 768-byte budget of `Game` belonged to the C64's resident page
+    // layout, which is gone with the MOS build; f32 state outgrows it.
 }
 #[test]
 fn attract_silences_all_effects_and_gameplay_restores_them() {
     let mut g = Game::new();
-    g.reset_scene(Mode::Attract, 0, 0);
+    g.reset_scene(Mode::Attract, 0, 0.0);
     let effects = [
         Effect::Fire,
         Effect::EnemyFire,
@@ -2097,13 +2137,13 @@ fn attract_enemy_and_carrier_shots_spawn_and_move_silently() {
     for carrier in [false, true] {
         let mut g = Game::new();
         if carrier {
-            g.reset_scene(Mode::Attract, 11, 1000);
-            g.bosses[0].pos.z = 680;
-            g.ticks = 39;
+            g.reset_scene(Mode::Attract, 11, 1000.0);
+            g.bosses[0].pos.z = 680.0;
+            g.ticks = 39.0;
         } else {
-            g.reset_scene(Mode::Attract, 0, 0);
+            g.reset_scene(Mode::Attract, 0, 0.0);
             g.actors[0] = enemy(assets::FIGHTER, 50, 0, 1000);
-            g.actors[0].age = 64;
+            g.actors[0].age = 64.0;
         }
         let bytes = empty_segment(g.segment_index());
         let segment = Segment::new(&bytes).unwrap();
@@ -2116,22 +2156,22 @@ fn attract_enemy_and_carrier_shots_spawn_and_move_silently() {
         let z = g.shots[0].pos.z;
         g.tick(&segment, &test_bank(g.segment_index()));
         assert_eq!(g.shots[0].kind, 2);
-        assert_eq!(g.shots[0].pos.z, z - 18);
+        assert_eq!(g.shots[0].pos.z, z - 18.0);
         assert!(g.pop_audio().is_none());
     }
 }
 #[test]
 fn attract_has_no_player_collisions_or_pickup_collection() {
     let mut g = Game::new();
-    g.reset_scene(Mode::Attract, 0, 0);
+    g.reset_scene(Mode::Attract, 0, 0.0);
     g.shield = 30;
     g.bombs = 0;
-    g.actors[0] = enemy(assets::FIGHTER, 0, 0, PLAYER_Z + SPEED);
+    g.actors[0] = enemy_at(assets::FIGHTER, Vec3::new(0.0, 0.0, PLAYER_Z + SPEED));
     g.shots[0] = Shot {
         pos: Vec3 {
-            x: 0,
-            y: 0,
-            z: PLAYER_Z + 18,
+            x: 0.0,
+            y: 0.0,
+            z: PLAYER_Z + 18.0,
         },
         damage: 12,
         kind: 2,
@@ -2139,8 +2179,8 @@ fn attract_has_no_player_collisions_or_pickup_collection() {
     };
     g.pickups[0] = Pickup {
         pos: Vec3 {
-            x: 0,
-            y: 0,
+            x: 0.0,
+            y: 0.0,
             z: PLAYER_Z + SPEED,
         },
         kind: 1,
@@ -2156,7 +2196,7 @@ fn attract_has_no_player_collisions_or_pickup_collection() {
     assert_ne!(g.shots[0].kind, 0, "hostile shots continue past the camera");
     assert!(g.pickups[..2].iter().all(|p| p.kind != 0));
     assert_eq!((g.shield, g.bombs, g.lives, g.score), (30, 0, 3, 0));
-    assert!(g.explosions.iter().all(|e| e.ticks == 0));
+    assert!(g.explosions.iter().all(|e| e.ticks == 0.0));
     assert!(g.pop_audio().is_none());
     // Everything flies past the camera and retires behind the near plane.
     for _ in 0..40 {
@@ -2171,8 +2211,8 @@ fn attract_has_no_player_collisions_or_pickup_collection() {
 #[test]
 fn attract_section_cuts_clear_encounters_boss_audio_and_gestures() {
     let mut g = Game::new();
-    g.reset_scene(Mode::Attract, 6, 0);
-    g.menu_ticks = ATTRACT_TICKS - 1;
+    g.reset_scene(Mode::Attract, 6, 0.0);
+    g.menu_ticks = ATTRACT_TICKS - 1.0;
     g.actors[0] = enemy(assets::FIGHTER, 50, 0, 500);
     g.shots[0] = Shot {
         kind: 2,
@@ -2183,7 +2223,7 @@ fn attract_section_cuts_clear_encounters_boss_audio_and_gestures() {
         ..Pickup::EMPTY
     };
     g.explosions[0] = Explosion {
-        ticks: 10,
+        ticks: 10.0,
         ..Explosion::EMPTY
     };
     g.boss_started = true;
@@ -2205,13 +2245,13 @@ fn attract_section_cuts_clear_encounters_boss_audio_and_gestures() {
         &test_bank(g.segment_index()),
     );
     assert_eq!(g.mode, Mode::Attract);
-    assert_eq!(g.stage_ticks, 0);
+    assert_eq!(g.stage_ticks, 0.0);
     assert_eq!(g.spawn_segment, 10);
-    assert_eq!((g.menu_ticks, g.spawn_cursor), (0, 0));
+    assert_eq!((g.menu_ticks, g.spawn_cursor), (0.0, 0));
     assert!(g.actors.iter().all(|a| a.kind == 0));
     assert!(g.shots.iter().all(|s| s.kind == 0));
     assert!(g.pickups.iter().all(|p| p.kind == 0));
-    assert!(g.explosions.iter().all(|e| e.ticks == 0));
+    assert!(g.explosions.iter().all(|e| e.ticks == 0.0));
     assert!(!g.boss_started);
     assert_eq!((g.bosses[0].left, g.bosses[0].right, g.bosses[0].core), (40, 40, 120));
     assert_eq!(g.controls.now, 0xfff0);
@@ -2229,11 +2269,11 @@ fn result_screens_do_not_enter_attract_mode() {
     for mode in [Mode::Victory, Mode::GameOver] {
         let mut g = Game::new();
         g.mode = mode;
-        for _ in 0..ATTRACT_TICKS * 2 {
+        for _ in 0..(ATTRACT_TICKS * 2.0) as u32 {
             g.tick(&segment, &test_bank(g.segment_index()));
         }
         assert_eq!(g.mode, mode);
-        assert_eq!(g.stage_ticks, 0);
+        assert_eq!(g.stage_ticks, 0.0);
     }
 }
 #[test]
@@ -2254,21 +2294,21 @@ fn compact_reset_matches_every_constructor_field_without_comparing_padding() {
         roll_pending: -1,
     };
     game.player = Vec3 {
-        x: 90,
-        y: -65,
-        z: 180,
+        x: 90.0,
+        y: -65.0,
+        z: 180.0,
     };
     set_rail(&mut game, MISSION_TICKS);
-    game.transition_ticks = 99;
+    game.transition_ticks = 99.0;
     game.score = 28_000;
-    game.ticks = 36_000;
-    game.menu_ticks = 400;
+    game.ticks = 36_000.0;
+    game.menu_ticks = 400.0;
     game.menu_activity = true;
     game.actors.fill(enemy(1, 40, 20, 700));
     game.shots.fill(Shot {
         pos: game.player,
-        dx: 2,
-        dy: 3,
+        dx: 2.0,
+        dy: 3.0,
         damage: 4,
         kind: 3,
     });
@@ -2280,7 +2320,7 @@ fn compact_reset_matches_every_constructor_field_without_comparing_padding() {
     });
     game.explosions.fill(Explosion {
         pos: game.player,
-        ticks: 10,
+        ticks: 10.0,
         color: 7,
     });
     game.audio.fill(AudioEvent {
@@ -2297,16 +2337,17 @@ fn compact_reset_matches_every_constructor_field_without_comparing_padding() {
     game.bombs = 1;
     game.bomb_kills = 4;
     game.lives = 1;
-    game.shot_cooldown = 4;
-    game.invulnerability = 29;
-    game.hit_flash_ticks = 18;
-    game.roll_ticks = 14;
-    game.roll_cooldown = 33;
+    game.shot_cooldown = 4.0;
+    game.invulnerability = 29.0;
+    game.hit_flash_ticks = 18.0;
+    game.roll_ticks = 14.0;
+    game.roll_cooldown = 33.0;
     game.roll_direction = -1;
-    game.respawn_ticks = 12;
-    game.flight.bank = -20 * 256;
-    game.flight.vel = [300, -40];
-    game.bosses[0].pos.z = 680;
+    game.respawn_ticks = 12.0;
+    game.flight.bank = -flight::BANK_MAX;
+    game.flight.vel = [60.0, -8.0];
+    game.flight.pitch = flight::PITCH_MAX;
+    game.bosses[0].pos.z = 680.0;
     game.bosses[0].left = 0;
     game.bosses[0].right = 0;
     game.bosses[0].core = 0;
@@ -2331,25 +2372,25 @@ fn victory_freezes_the_run_and_consumes_inputs_through_all_four_hundred_ticks() 
     game.toggle_menu_music();
     assert_eq!(game.music_state(), MusicState::Title);
     game.reset_run();
-    game.invulnerability = 0;
+    game.invulnerability = 0.0;
     set_rail(&mut game, MISSION_TICKS - 1);
     game.boss_started = true;
     game.boss_defeated = true;
     game.bosses[0].left = 0;
     game.bosses[0].right = 0;
     game.bosses[0].core = 0;
-    game.player.x = 24;
-    game.player.y = -32;
+    game.player.x = 24.0;
+    game.player.y = -32.0;
     game.score = 12_345;
     game.shield = 76;
     game.bombs = 2;
     game.lives = 2;
-    game.menu_ticks = 749;
+    game.menu_ticks = 749.0;
     game.tick(&segment, &bank);
     assert_eq!(game.mode, Mode::Victory);
     assert_eq!(game.menu_music_track, crate::digital::Track::GalacticDash as u8);
     assert_eq!(game.menu_music_override(), 255);
-    assert_eq!(game.victory_ticks(), 0);
+    assert_eq!(game.victory_ticks(), 0.0);
     assert_eq!(
         (game.simulation_profile(), game.segment_index()),
         (7, assets::SEGMENT_COUNT - 1)
@@ -2365,7 +2406,7 @@ fn victory_freezes_the_run_and_consumes_inputs_through_all_four_hundred_ticks() 
     );
     let resources = (game.score, game.shield, game.bombs, game.lives);
     while game.pop_audio().is_some() {}
-    for elapsed in 1..=crate::victory::REVEAL_TICKS {
+    for elapsed in 1..=crate::victory::REVEAL_TICKS as u32 {
         // Alternate fire edges throughout the reveal, with a final press
         // on its very last tick. Direction and bomb gestures also expire.
         sample(
@@ -2375,10 +2416,10 @@ fn victory_freezes_the_run_and_consumes_inputs_through_all_four_hundred_ticks() 
         );
         game.tick(&segment, &bank);
         assert_eq!(game.mode, Mode::Victory);
-        assert_eq!(game.hud().victory_ticks, elapsed);
+        assert_eq!(game.hud().victory_ticks, elapsed as f32);
         assert_eq!(
             game.music_state(),
-            if elapsed < crate::victory::FADE_TICKS {
+            if (elapsed as f32) < crate::victory::FADE_TICKS {
                 MusicState::GateGuardian
             } else {
                 MusicState::Victory
@@ -2416,7 +2457,7 @@ fn victory_freezes_the_run_and_consumes_inputs_through_all_four_hundred_ticks() 
     game.tick(&segment, &bank);
     assert_eq!(game.mode, Mode::Title);
     assert_eq!(game.simulation_profile(), 7);
-    assert_eq!(game.victory_ticks(), 0);
+    assert_eq!(game.victory_ticks(), 0.0);
     assert_eq!(game.music_state(), MusicState::Victory);
     assert_eq!(
         (game.score, game.shield, game.bombs, game.lives),
@@ -2438,10 +2479,10 @@ fn victory_freezes_the_run_and_consumes_inputs_through_all_four_hundred_ticks() 
     assert_eq!(game.music_state(), MusicState::Defeat);
     game.reset_run();
     for stage in [0, 1, 6, 10, 12, 14, 16] {
-        game.reset_scene(Mode::Attract, stage, 0);
+        game.reset_scene(Mode::Attract, stage, 0.0);
         assert_eq!(game.music_state(), MusicState::Victory);
     }
-    game.reset_scene(Mode::Title, 0, 0);
+    game.reset_scene(Mode::Title, 0, 0.0);
     assert_eq!(game.music_state(), MusicState::Victory);
     assert_eq!(game.hud().menu_music, MenuMusicStatus::Victory);
     game.toggle_menu_music();
@@ -2472,9 +2513,9 @@ fn victory_world_keeps_only_the_frozen_ship_and_scenery_until_blackout() {
     let mut game = running();
     game.mode = Mode::Victory;
     set_rail(&mut game, MISSION_TICKS);
-    game.player.x = -65;
-    game.player.y = 42;
-    game.flight.bank = -20 * 256;
+    game.player.x = -65.0;
+    game.player.y = 42.0;
+    game.flight.bank = -flight::BANK_MAX;
     game.boss_started = true;
     game.actors[0] = enemy(1, 0, 0, 700);
     game.shots[0] = Shot {
@@ -2486,7 +2527,7 @@ fn victory_world_keeps_only_the_frozen_ship_and_scenery_until_blackout() {
         ..Pickup::EMPTY
     };
     game.explosions[0] = Explosion {
-        ticks: 10,
+        ticks: 10.0,
         color: 7,
         ..Explosion::EMPTY
     };
@@ -2499,7 +2540,7 @@ fn victory_world_keeps_only_the_frozen_ship_and_scenery_until_blackout() {
     let mut scenery = Capture::default();
     game.render_scenery(&mut scenery, &segment);
     assert!(!scenery.0.is_empty());
-    for elapsed in [1, 20, 50, 99] {
+    for elapsed in [1.0, 20.0, 50.0, 99.0] {
         game.menu_ticks = elapsed;
         game.ticks = elapsed;
         let mut actual = Capture::default();
@@ -2509,7 +2550,7 @@ fn victory_world_keeps_only_the_frozen_ship_and_scenery_until_blackout() {
         game.render_scenery(&mut actual, &segment);
         assert_eq!(actual.0, scenery.0);
     }
-    for elapsed in [100, 101, 399, 400] {
+    for elapsed in [100.0, 101.0, 399.0, 400.0] {
         game.menu_ticks = elapsed;
         let mut actual = Capture::default();
         game.render_foreground(&mut actual, &bank, 174);
@@ -2525,7 +2566,8 @@ fn victory_host_and_native_staging_match_through_fade_reveal_and_idle() {
     let bytes = mission_segment(assets::SEGMENT_COUNT - 1);
     let segment = Segment::new(&bytes).unwrap();
     for elapsed in [
-        0, 1, 20, 40, 60, 80, 99, 100, 101, 200, 399, 400, 401, 800, 65535,
+        0.0, 1.0, 20.0, 40.0, 60.0, 80.0, 99.0, 100.0, 101.0, 200.0, 399.0, 400.0, 401.0, 800.0,
+        65535.0,
     ] {
         let game = Game::preview_victory(elapsed);
         let mut direct = Renderer::new();
@@ -2564,13 +2606,13 @@ fn victory_host_and_native_staging_match_through_fade_reveal_and_idle() {
 fn swept_projectile_hits_between_endpoints() {
     let mut g = running();
     g.actors[0] = Actor {
-        pos: Vec3 { x: 0, y: 0, z: 230 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 230.0 },
         kind: assets::FIGHTER,
         hp: 1,
         ..Actor::EMPTY
     };
     g.shots[0] = Shot {
-        pos: Vec3 { x: 0, y: 0, z: 205 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 205.0 },
         kind: 1,
         damage: 1,
         ..Shot::EMPTY
@@ -2583,7 +2625,7 @@ fn swept_projectile_hits_between_endpoints() {
 fn joystick_vertical_axis_follows_direction_and_opposing_inputs_cancel() {
     let bytes = empty_segment(0);
     let segment = Segment::new(&bytes).unwrap();
-    let mut reached = [0i16; 3];
+    let mut reached = [0.0f32; 3];
     for (slot, bits) in [UP, DOWN, UP | DOWN].into_iter().enumerate() {
         let mut g = running();
         sample(&mut g, bits, 20);
@@ -2591,36 +2633,37 @@ fn joystick_vertical_axis_follows_direction_and_opposing_inputs_cancel() {
             g.tick(&segment, &test_bank(g.segment_index()));
         }
         reached[slot] = g.player.y;
-        assert_eq!(g.player.x, 0);
+        assert_eq!(g.player.x, 0.0);
     }
     assert!(
-        reached[0] > 20,
+        reached[0] > 20.0,
         "a held stick reaches cruising climb: {reached:?}"
     );
+    // The continuous model is symmetric (Q8 rounding allowed one unit).
     assert!(
-        (reached[0] + reached[1]).abs() <= 1,
+        (reached[0] + reached[1]).abs() <= 1e-3,
         "mirrored axes: {reached:?}"
     );
-    assert_eq!(reached[2], 0);
+    assert_eq!(reached[2], 0.0);
 }
 #[test]
 fn released_roll_pushes_the_ship_sideways_and_does_not_snap_back() {
     let bytes = empty_segment(0);
     let segment = Segment::new(&bytes).unwrap();
-    for (direction, sign) in [(LEFT, -1), (RIGHT, 1)] {
+    for (direction, sign) in [(LEFT, -1.0f32), (RIGHT, 1.0)] {
         let mut g = running();
         queue_roll(&mut g, direction);
-        let mut previous = 0;
+        let mut previous = 0.0;
         for tick in 1..=25 {
             g.tick(&segment, &test_bank(g.segment_index()));
-            assert_eq!(g.roll_ticks, 26 - tick);
+            assert_eq!(g.roll_ticks, 26.0 - tick as f32);
             // The push accelerates the ship for the whole spin.
             assert!(g.player.x * sign >= previous, "roll tick {tick}");
             previous = g.player.x * sign;
-            assert!(g.flight.vel[0] * sign > 0);
+            assert!(g.flight.vel[0] * sign > 0.0);
         }
         assert!(
-            (40..=60).contains(&previous),
+            (40.0..=60.0).contains(&previous),
             "spin displacement {previous}"
         );
         let mut settled = None;
@@ -2628,7 +2671,7 @@ fn released_roll_pushes_the_ship_sideways_and_does_not_snap_back() {
             g.tick(&segment, &test_bank(g.segment_index()));
             assert!(g.player.x * sign >= previous, "no snap back");
             previous = g.player.x * sign;
-            if g.flight.vel[0] == 0 && settled.is_none() {
+            if g.flight.vel[0] == 0.0 && settled.is_none() {
                 settled = Some(previous);
             }
         }
@@ -2636,15 +2679,15 @@ fn released_roll_pushes_the_ship_sideways_and_does_not_snap_back() {
         // ship rests exactly, level, without drifting.
         assert_eq!(settled, Some(previous));
         assert!(
-            (50..=70).contains(&previous),
+            (50.0..=70.0).contains(&previous),
             "settled displacement {previous}"
         );
         assert_eq!(
             (g.flight.vel, g.flight.bank, g.flight.pitch),
-            ([0, 0], 0, 0)
+            ([0.0, 0.0], 0.0, 0.0)
         );
-        assert_eq!(g.roll_ticks, 0);
-        assert_eq!(g.roll_cooldown, 0);
+        assert_eq!(g.roll_ticks, 0.0);
+        assert_eq!(g.roll_cooldown, 0.0);
     }
 }
 #[test]
@@ -2657,37 +2700,37 @@ fn dodge_keeps_horizontal_vertical_and_fire_controls_live() {
     for _ in 0..10 {
         g.tick(&segment, &test_bank(g.segment_index()));
     }
-    assert!(g.player.x > 10, "stick and push add up: {}", g.player.x);
-    assert!(g.player.y > 5);
+    assert!(g.player.x > 10.0, "stick and push add up: {}", g.player.x);
+    assert!(g.player.y > 5.0);
     let shots: std::vec::Vec<_> = g.shots.iter().filter(|shot| shot.kind == 1).collect();
     assert!(shots.len() >= 2);
     assert!(shots
         .iter()
-        .all(|shot| shot.pos.x >= 0 && shot.pos.x <= g.player.x));
+        .all(|shot| shot.pos.x >= 0.0 && shot.pos.x <= g.player.x));
     assert!(
-        shots.iter().any(|shot| shot.pos.x > 0),
+        shots.iter().any(|shot| shot.pos.x > 0.0),
         "fire uses the displaced position"
     );
-    assert!(g.flight.bank < 0, "banked into the turn");
-    assert!(g.flight.pitch < 0, "nose up while climbing");
+    assert!(g.flight.bank < 0.0, "banked into the turn");
+    assert!(g.flight.pitch < 0.0, "nose up while climbing");
     let (x, vx) = (g.player.x, g.flight.vel[0]);
 
     sample(&mut g, LEFT | DOWN | FIRE, 460);
     for _ in 0..10 {
         g.tick(&segment, &test_bank(g.segment_index()));
     }
-    assert_eq!(g.roll_ticks, 6);
+    assert_eq!(g.roll_ticks, 6.0);
     assert!(g.player.x > x, "momentum carries the ship on");
     assert!(g.flight.vel[0] < vx, "opposite steering brakes the push");
-    assert!(g.flight.vel[1] < 0, "the vertical axis reverses");
-    assert!(g.flight.bank > 0, "banks against the braking");
-    assert!(g.flight.pitch > 0);
+    assert!(g.flight.vel[1] < 0.0, "the vertical axis reverses");
+    assert!(g.flight.bank > 0.0, "banks against the braking");
+    assert!(g.flight.pitch > 0.0);
 }
 #[test]
 fn a_right_roll_spins_the_same_way_as_a_right_bank() {
     let bytes = empty_segment(0);
     let segment = Segment::new(&bytes).unwrap();
-    for (direction, sign) in [(LEFT, -1i16), (RIGHT, 1)] {
+    for (direction, sign) in [(LEFT, -1.0f32), (RIGHT, 1.0)] {
         let mut g = running();
         queue_roll(&mut g, direction);
         for _ in 0..5 {
@@ -2695,29 +2738,28 @@ fn a_right_roll_spins_the_same_way_as_a_right_bank() {
         }
         // Negative mesh angles lower the right wing: a right roll's spin and
         // its bank into the push both read negative, a left roll's positive.
-        let angle = g.player_appearance() as u8 as i8 as i16;
-        assert!(angle * sign < 0, "roll angle {angle} for direction {sign}");
-        assert!((g.flight.bank >> 8) * sign < 0);
+        let angle = g.player_appearance().0;
+        assert!(angle * sign < 0.0, "roll angle {angle} for direction {sign}");
+        assert!(g.flight.bank * sign < 0.0);
     }
 }
 #[test]
 fn dodge_and_steering_share_the_arena_limits() {
     let bytes = empty_segment(0);
     let segment = Segment::new(&bytes).unwrap();
-    for (direction, sign) in [(LEFT, -1), (RIGHT, 1)] {
+    for (direction, sign) in [(LEFT, -1.0f32), (RIGHT, 1.0)] {
         let mut g = running();
-        g.player.x = sign * 99;
-        g.player.y = 64;
+        g.player.x = sign * 99.0;
+        g.player.y = 64.0;
         queue_roll(&mut g, direction);
         sample(&mut g, direction | UP, 240);
         for _ in 0..60 {
             g.tick(&segment, &test_bank(g.segment_index()));
-            assert!(g.player.x * sign <= 100 && g.player.y <= 65);
+            assert!(g.player.x * sign <= 100.0 && g.player.y <= 65.0);
         }
         // The soft wall settles the ship exactly on the former hard limits.
-        assert_eq!((g.player.x, g.player.y), (sign * 100, 65));
-        assert_eq!(g.flight.frac, [0, 0]);
-        assert_eq!(g.flight.vel, [0, 0]);
+        assert_eq!((g.player.x, g.player.y), (sign * 100.0, 65.0));
+        assert_eq!(g.flight.vel, [0.0, 0.0]);
     }
 }
 #[test]
@@ -2725,21 +2767,21 @@ fn flight_state_outside_the_arena_returns_inside_without_a_jump() {
     let bytes = empty_segment(0);
     let segment = Segment::new(&bytes).unwrap();
     let mut g = running();
-    g.player.x = 100;
-    g.player.y = -66;
-    g.flight.frac = [200, 90];
+    g.player.x = 100.0;
+    // Just outside both walls (the old Q8 fractions 200/256 and 90/256).
+    g.player.x = 100.0 + 200.0 / 256.0;
+    g.player.y = -66.0 + 90.0 / 256.0;
     for _ in 0..80 {
         g.tick(&segment, &test_bank(g.segment_index()));
-        assert!(g.player.x <= 100 && g.player.y >= -66);
-        assert!(g.flight.vel[0] <= 0 && g.flight.vel[1] >= 0);
+        assert!(g.player.x <= 100.0 + 200.0 / 256.0 && g.player.y >= -66.0 + 90.0 / 256.0);
+        assert!(g.flight.vel[0] <= 0.0 && g.flight.vel[1] >= 0.0);
     }
-    // The wall pushes the ship back to its rest point: the old hard limit,
-    // or within the wall's 7/256 rounding of it when approached from outside.
-    let q = |i: usize, p: i16| ((p as u16) << 8 | g.flight.frac[i] as u16) as i16;
-    let (qx, qy) = (q(0, g.player.x), q(1, g.player.y));
-    assert!((98 * 256..=100 * 256 + 7).contains(&qx), "{qx}");
-    assert!((-65 * 256 - 7..=-63 * 256).contains(&qy), "{qy}");
-    assert_eq!(g.flight.vel, [0, 0]);
+    // The wall pushes the ship back to its rest point at the old hard limit,
+    // or just inside it.
+    let (x, y) = (g.player.x, g.player.y);
+    assert!((98.0..=100.0).contains(&x), "{x}");
+    assert!((-65.0..=-63.0).contains(&y), "{y}");
+    assert_eq!(g.flight.vel, [0.0, 0.0]);
 }
 #[test]
 fn sidestep_avoids_old_lane_scenery_but_can_hit_the_new_lane() {
@@ -2752,15 +2794,15 @@ fn sidestep_avoids_old_lane_scenery_but_can_hit_the_new_lane() {
         probe.tick(&segment, &test_bank(probe.segment_index()));
     }
     let lane = probe.player.x;
-    assert!(lane > 35, "the sidestep clears a rock's radius: {lane}");
-    for (rolling, obstacle_x, expected_shield) in [(false, 0, 85), (true, 0, 100), (true, lane, 85)]
+    assert!(lane > 35.0, "the sidestep clears a rock's radius: {lane}");
+    for (rolling, obstacle_x, expected_shield) in [(false, 0.0, 85), (true, 0.0, 100), (true, lane, 85)]
     {
         let mut g = running();
         g.actors[0] = Actor {
             pos: Vec3 {
                 x: obstacle_x,
-                y: -20,
-                z: PLAYER_Z + SPEED * 30 + 31,
+                y: -20.0,
+                z: PLAYER_Z + SPEED * 30.0 + 31.0,
             },
             kind: assets::ROCK,
             hp: 255,
@@ -2778,9 +2820,9 @@ fn sidestep_avoids_old_lane_scenery_but_can_hit_the_new_lane() {
 #[test]
 fn roll_deflects_projectiles_but_not_scenery() {
     let mut g = running();
-    g.roll_ticks = 10;
+    g.roll_ticks = 10.0;
     g.shots[0] = Shot {
-        pos: Vec3 { x: 0, y: 0, z: 190 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 190.0 },
         kind: 2,
         damage: 12,
         ..Shot::EMPTY
@@ -2788,7 +2830,7 @@ fn roll_deflects_projectiles_but_not_scenery() {
     g.update_shots(&test_bank(g.segment_index()));
     assert_eq!(g.shield, 100);
     g.actors[0] = Actor {
-        pos: Vec3 { x: 0, y: 0, z: 190 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 190.0 },
         kind: assets::ROCK,
         hp: 255,
         ..Actor::EMPTY
@@ -2818,9 +2860,9 @@ fn respawn_uses_section_checkpoint_and_retains_score() {
 fn carrier_core_is_protected_until_both_turrets_die() {
     let mut g = running();
     g.boss_started = true;
-    g.bosses[0].pos.z = 680;
+    g.bosses[0].pos.z = 680.0;
     g.shots[0] = Shot {
-        pos: Vec3 { x: 0, y: 0, z: 450 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 450.0 },
         kind: 1,
         damage: 4,
         ..Shot::EMPTY
@@ -2830,7 +2872,7 @@ fn carrier_core_is_protected_until_both_turrets_die() {
     g.bosses[0].left = 0;
     g.bosses[0].right = 0;
     g.shots[0] = Shot {
-        pos: Vec3 { x: 0, y: 0, z: 450 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 450.0 },
         kind: 1,
         damage: 4,
         ..Shot::EMPTY
@@ -2840,7 +2882,7 @@ fn carrier_core_is_protected_until_both_turrets_die() {
 }
 #[test]
 fn shield_magnet_recovers_near_misses_and_rewards_once() {
-    for (x, y) in [(56, -56), (-56, 56)] {
+    for (x, y) in [(56.0, -56.0), (-56.0, 56.0)] {
         for (initial_shield, expected_shield) in [(10, 70), (40, 100), (90, 100), (100, 100)] {
             let mut g = running();
             g.shield = initial_shield;
@@ -2848,7 +2890,7 @@ fn shield_magnet_recovers_near_misses_and_rewards_once() {
                 pos: Vec3 {
                     x,
                     y,
-                    z: PLAYER_Z + 240 + SPEED,
+                    z: PLAYER_Z + 240.0 + SPEED,
                 },
                 kind: 1,
             };
@@ -2881,25 +2923,25 @@ fn shield_magnet_recovers_near_misses_and_rewards_once() {
 fn pickup_magnet_respects_proximity_and_mode() {
     // Depths describe the pickup after its normal forward movement.
     for (kind, mode, x, y, depth, attracted) in [
-        (1, Mode::Playing, 64, -64, 240, true),
-        (1, Mode::Playing, -64, 64, 0, true),
-        (1, Mode::Playing, 65, 0, 120, false),
-        (1, Mode::Playing, 0, -65, 120, false),
-        (1, Mode::Playing, 56, -56, 241, false),
-        (1, Mode::Playing, 56, -56, -1, false),
-        (2, Mode::Playing, 56, -56, 120, true),
-        (2, Mode::Playing, -64, 64, 240, true),
-        (2, Mode::Playing, 65, 0, 120, false),
-        (2, Mode::Playing, 0, -65, 120, false),
-        (2, Mode::Playing, 56, -56, 241, false),
-        (2, Mode::Playing, 56, -56, -1, false),
-        (1, Mode::Attract, 56, -56, 120, false),
-        (2, Mode::Attract, 56, -56, 120, false),
+        (1, Mode::Playing, 64.0f32, -64.0f32, 240.0, true),
+        (1, Mode::Playing, -64.0, 64.0, 0.0, true),
+        (1, Mode::Playing, 65.0, 0.0, 120.0, false),
+        (1, Mode::Playing, 0.0, -65.0, 120.0, false),
+        (1, Mode::Playing, 56.0, -56.0, 241.0, false),
+        (1, Mode::Playing, 56.0, -56.0, -1.0, false),
+        (2, Mode::Playing, 56.0, -56.0, 120.0, true),
+        (2, Mode::Playing, -64.0, 64.0, 240.0, true),
+        (2, Mode::Playing, 65.0, 0.0, 120.0, false),
+        (2, Mode::Playing, 0.0, -65.0, 120.0, false),
+        (2, Mode::Playing, 56.0, -56.0, 241.0, false),
+        (2, Mode::Playing, 56.0, -56.0, -1.0, false),
+        (1, Mode::Attract, 56.0, -56.0, 120.0, false),
+        (2, Mode::Attract, 56.0, -56.0, 120.0, false),
     ] {
         let mut g = running();
         g.mode = mode;
-        g.player.x = 20;
-        g.player.y = -10;
+        g.player.x = 20.0;
+        g.player.y = -10.0;
         let before = Vec3 {
             x: g.player.x + x,
             y: g.player.y + y,
@@ -2928,9 +2970,9 @@ fn bomb_pickups_follow_the_same_pull_and_award_once_at_the_inventory_cap() {
         game.shield = 17;
         game.pickups[0] = Pickup {
             pos: Vec3 {
-                x: -56,
-                y: 56,
-                z: PLAYER_Z + 240 + SPEED,
+                x: -56.0,
+                y: 56.0,
+                z: PLAYER_Z + 240.0 + SPEED,
             },
             kind: 2,
         };
@@ -2956,23 +2998,23 @@ fn pickup_magnet_does_not_overshoot_or_expand_collection_hitbox() {
         g.shield = 40;
         g.pickups[0] = Pickup {
             pos: Vec3 {
-                x: 1,
-                y: -1,
-                z: PLAYER_Z + 80 + SPEED,
+                x: 1.0,
+                y: -1.0,
+                z: PLAYER_Z + 80.0 + SPEED,
             },
             kind,
         };
         for _ in 0..2 {
             g.update_pickups();
-            assert_eq!((g.pickups[0].pos.x, g.pickups[0].pos.y), (0, 0));
+            assert_eq!((g.pickups[0].pos.x, g.pickups[0].pos.y), (0.0, 0.0));
             assert_eq!(g.pickups[0].kind, kind);
         }
-        for (x, y) in [(31, 0), (-31, 0), (0, 31), (0, -31)] {
+        for (x, y) in [(31.0, 0.0), (-31.0, 0.0), (0.0, 31.0), (0.0, -31.0)] {
             g.pickups[0] = Pickup {
                 pos: Vec3 {
                     x,
                     y,
-                    z: PLAYER_Z + 8 + SPEED,
+                    z: PLAYER_Z + 8.0 + SPEED,
                 },
                 kind,
             };
@@ -2983,9 +3025,9 @@ fn pickup_magnet_does_not_overshoot_or_expand_collection_hitbox() {
         }
         g.pickups[0] = Pickup {
             pos: Vec3 {
-                x: 0,
-                y: 0,
-                z: PLAYER_Z + 25 + SPEED,
+                x: 0.0,
+                y: 0.0,
+                z: PLAYER_Z + 25.0 + SPEED,
             },
             kind,
         };
@@ -3001,9 +3043,9 @@ fn pickups_cap_and_bombs_clear_hostile_shots() {
     let mut g = running();
     g.pickups[0] = Pickup {
         pos: Vec3 {
-            x: 0,
-            y: 0,
-            z: PLAYER_Z + 8,
+            x: 0.0,
+            y: 0.0,
+            z: PLAYER_Z + 8.0,
         },
         kind: 2,
     };
@@ -3074,7 +3116,7 @@ fn presentation_resets_and_bombs_keep_only_the_latest_request() {
     assert_eq!(g.take_presentation_event(), PresentationEvent::Reset);
     assert_eq!(g.take_presentation_event(), PresentationEvent::None);
     g.bomb(&test_bank(g.segment_index()));
-    g.reset_scene(Mode::Title, 0, 0);
+    g.reset_scene(Mode::Title, 0, 0.0);
     assert_eq!(g.take_presentation_event(), PresentationEvent::Reset);
     g.reset_run();
     g.bomb(&test_bank(g.segment_index()));
@@ -3094,7 +3136,7 @@ fn player_damage_requests_a_hit_impulse_that_bombs_outrank_and_resets_replace() 
     let mut g = running();
     // The run reset itself requests the usual Reset first.
     assert_eq!(g.take_presentation_event(), PresentationEvent::Reset);
-    g.invulnerability = 0;
+    g.invulnerability = 0.0;
     g.damage_player(10);
     assert_eq!(g.shield, 90);
     assert_eq!(g.take_presentation_event(), PresentationEvent::Hit);
@@ -3105,22 +3147,22 @@ fn player_damage_requests_a_hit_impulse_that_bombs_outrank_and_resets_replace() 
     assert_eq!(g.take_presentation_event(), PresentationEvent::None);
     // A bomb in the same catch-up window keeps its bigger shake.
     g.bomb(&test_bank(g.segment_index()));
-    g.invulnerability = 0;
+    g.invulnerability = 0.0;
     g.damage_player(10);
     assert_eq!(g.take_presentation_event(), PresentationEvent::Bomb);
     // A hit followed by a bomb reports the bomb; a reset replaces either.
-    g.invulnerability = 0;
+    g.invulnerability = 0.0;
     g.damage_player(10);
     g.bomb(&test_bank(g.segment_index()));
     assert_eq!(g.take_presentation_event(), PresentationEvent::Bomb);
-    g.invulnerability = 0;
+    g.invulnerability = 0.0;
     g.damage_player(10);
     g.respawn();
     assert_eq!(g.take_presentation_event(), PresentationEvent::Reset);
     // Outside play nothing is requested.
-    g.reset_scene(Mode::Title, 0, 0);
+    g.reset_scene(Mode::Title, 0, 0.0);
     let _ = g.take_presentation_event();
-    g.invulnerability = 0;
+    g.invulnerability = 0.0;
     g.damage_player(10);
     assert_eq!(g.take_presentation_event(), PresentationEvent::None);
 }
@@ -3134,14 +3176,14 @@ fn every_fifteenth_projectile_kill_adds_a_bomb_up_to_three_without_banking_overf
             g.bombs = 2;
         }
         g.actors[0] = Actor {
-            pos: Vec3 { x: 0, y: 0, z: 210 },
+            pos: Vec3 { x: 0.0, y: 0.0, z: 210.0 },
             kind: assets::FIGHTER,
             hp: 1,
             flags: u8::from(kill <= 25 && kill % 5 == 0),
             ..Actor::EMPTY
         };
         g.shots[0] = Shot {
-            pos: Vec3 { x: 0, y: 0, z: 180 },
+            pos: Vec3 { x: 0.0, y: 0.0, z: 180.0 },
             damage: 1,
             kind: if kill % 2 == 0 { 3 } else { 1 },
             ..Shot::EMPTY
@@ -3334,7 +3376,7 @@ fn paused_gestures_do_not_trigger_actions_after_neutral_resume() {
         sample(&mut g, 0, 3020);
         g.tick(&segment, &bank);
         assert!(g.shots.iter().all(|shot| shot.kind == 0));
-        assert_eq!((g.bombs, g.roll_ticks, g.roll_cooldown), (3, 0, 0));
+        assert_eq!((g.bombs, g.roll_ticks, g.roll_cooldown), (3, 0.0, 0.0));
         assert_eq!(g.player, player);
         assert_eq!(g.audio_len, 0);
     }
@@ -3366,14 +3408,14 @@ fn taps_cannot_bridge_pause_and_later_double_taps_work() {
             sample(&mut g, bits, 200);
             g.tick(&segment, &bank);
             assert_eq!(g.bombs, 3, "a fire tap cannot pair across pause");
-            assert_eq!(g.roll_ticks, 0, "a direction tap cannot pair across pause");
+            assert_eq!(g.roll_ticks, 0.0, "a direction tap cannot pair across pause");
             sample(&mut g, 0, 220);
             sample(&mut g, bits, 300);
             g.tick(&segment, &bank);
             if bits == FIRE {
                 assert_eq!(g.bombs, 2, "two resumed fire taps still drop a bomb");
             } else {
-                assert_eq!(g.roll_ticks, 25);
+                assert_eq!(g.roll_ticks, 25.0);
                 assert_eq!(g.roll_direction, if bits == LEFT { -1 } else { 1 });
             }
         }
@@ -3392,10 +3434,10 @@ fn held_steering_and_autofire_resume_without_replaying_a_paused_edge() {
     g.sample_paused_input(FIRE | RIGHT | UP, 3000);
     sample(&mut g, FIRE | RIGHT | UP, 3020);
     g.tick(&segment, &bank);
-    assert!(g.flight.vel[0] > 0 && g.flight.vel[1] > 0);
+    assert!(g.flight.vel[0] > 0.0 && g.flight.vel[1] > 0.0);
     assert_eq!(g.shots.iter().filter(|shot| shot.kind != 0).count(), 1);
     assert_eq!((g.shots[0].kind, g.shots[0].damage), (1, 1));
-    assert_eq!((g.bombs, g.roll_ticks, g.hud().charge), (3, 0, 0));
+    assert_eq!((g.bombs, g.roll_ticks, g.hud().charge), (3, 0.0, 0));
 }
 
 #[test]
@@ -3483,7 +3525,7 @@ fn three_deaths_reach_game_over_and_fresh_press_restarts() {
     let segment = Segment::new(&bytes).unwrap();
     let mut g = running();
     for life in (0..3).rev() {
-        g.invulnerability = 0;
+        g.invulnerability = 0.0;
         g.damage_player(100);
         assert_eq!(g.lives, life);
         if life > 0 {
@@ -3533,8 +3575,8 @@ fn partial_charge_scales_damage_and_full_charge_deals_four() {
     g.update_shots(&test_bank(g.segment_index()));
     assert!(g.shots[..3]
         .iter()
-        .all(|shot| shot.pos.z == PLAYER_Z + 18 + 48));
-    assert_eq!(g.shots[3].pos.z, PLAYER_Z + 18 + 32);
+        .all(|shot| shot.pos.z == PLAYER_Z + 18.0 + 48.0));
+    assert_eq!(g.shots[3].pos.z, PLAYER_Z + 18.0 + 32.0);
 }
 #[test]
 fn missile_launch_is_retained_when_the_game_audio_queue_is_full() {
@@ -3559,19 +3601,23 @@ fn missile_launch_is_retained_when_the_game_audio_queue_is_full() {
     assert!(g.pop_audio().is_none());
 }
 fn enemy(kind: u8, x: i16, y: i16, z: i16) -> Actor {
+    enemy_at(kind, Vec3::new(f32::from(x), f32::from(y), f32::from(z)))
+}
+fn enemy_at(kind: u8, pos: Vec3) -> Actor {
+    let Vec3 { x, y, z } = pos;
     Actor {
         pos: Vec3 { x, y, z },
         origin_x: x,
         origin_y: y,
         kind,
         hp: if kind == assets::TURRET { 6 } else { 3 },
-        approach_speed: if kind == assets::DIVER { 12 } else { 8 },
+        approach_speed: if kind == assets::DIVER { 12.0 } else { 8.0 },
         ..Actor::EMPTY
     }
 }
 #[test]
 fn missile_random_acquisition_covers_every_candidate_count_without_bias() {
-    let origin = Vec3 { x: 0, y: 0, z: 200 };
+    let origin = Vec3 { x: 0.0, y: 0.0, z: 200.0 };
     let bank = test_bank(0);
     // The core is exposed only after both turrets die, so fourteen is the
     // largest possible candidate set: twelve actors and two boss turrets.
@@ -3603,7 +3649,7 @@ fn missile_random_acquisition_covers_every_candidate_count_without_bias() {
                     actor_center_sim(&g.actors[lock as usize - 1], &bank)
                 );
             } else {
-                assert_eq!(target.x, if lock == 13 { -130 } else { 130 });
+                assert_eq!(target.x, if lock == 13 { -130.0 } else { 130.0 });
             }
         }
         assert!(selections[..count].iter().all(|selected| *selected == 16));
@@ -3614,7 +3660,7 @@ fn missile_random_acquisition_covers_every_candidate_count_without_bias() {
 }
 #[test]
 fn missile_random_acquisition_is_reproducible_for_every_nonzero_seed() {
-    let origin = Vec3 { x: 0, y: 0, z: 200 };
+    let origin = Vec3 { x: 0.0, y: 0.0, z: 200.0 };
     let bank = test_bank(0);
     let mut seen = [false; 3];
     for seed in 1..=u8::MAX {
@@ -3647,27 +3693,27 @@ fn missile_random_acquisition_is_reproducible_for_every_nonzero_seed() {
 fn missile_keeps_its_random_lock_when_closer_targets_appear() {
     let mut g = running();
     let bank = test_bank(0);
-    let origin = Vec3 { x: 0, y: 0, z: 200 };
+    let origin = Vec3 { x: 0.0, y: 0.0, z: 200.0 };
     g.actors[0] = enemy(assets::FIGHTER, 0, 0, 300);
     g.actors[1] = enemy(assets::DIVER, -80, 0, 1600);
     g.actors[2] = enemy(assets::FIGHTER, 40, 0, 700);
     let mut lock = 0;
     assert_eq!(
         g.missile_target(origin, &mut lock, &bank),
-        Some((g.actors[1].pos, 44))
+        Some((g.actors[1].pos, 44.0))
     );
     assert_eq!((lock, g.missile_rng), (2, 0x26));
-    g.actors[0].pos.z = 201;
-    g.actors[2].pos.x = 0;
+    g.actors[0].pos.z = 201.0;
+    g.actors[2].pos.x = 0.0;
     g.actors[1].pos = Vec3 {
-        x: 70,
-        y: -20,
-        z: 1500,
+        x: 70.0,
+        y: -20.0,
+        z: 1500.0,
     };
-    g.actors[1].approach_speed = 14;
+    g.actors[1].approach_speed = 14.0;
     assert_eq!(
         g.missile_target(origin, &mut lock, &bank),
-        Some((g.actors[1].pos, 46))
+        Some((g.actors[1].pos, 46.0))
     );
     assert_eq!(
         (lock, g.missile_rng),
@@ -3679,7 +3725,7 @@ fn missile_keeps_its_random_lock_when_closer_targets_appear() {
 fn missile_candidates_exclude_empty_dead_passed_and_indestructible_actors() {
     let mut g = Game::preview_at_for_test(12);
     let bank = test_bank(12);
-    let origin = Vec3 { x: 0, y: 0, z: 200 };
+    let origin = Vec3 { x: 0.0, y: 0.0, z: 200.0 };
     g.actors[0] = enemy(assets::ROCK, 0, 0, 300);
     g.actors[0].hp = 255;
     g.actors[1] = enemy(assets::BUILDING, 0, 0, 300);
@@ -3699,11 +3745,11 @@ fn missile_candidates_exclude_empty_dead_passed_and_indestructible_actors() {
             g.missile_target(origin, &mut lock, &bank),
             Some((
                 Vec3 {
-                    x: 70,
-                    y: 0,
-                    z: 800
+                    x: 70.0,
+                    y: 0.0,
+                    z: 800.0
                 },
-                40
+                40.0
             ))
         );
         assert_eq!(lock, 7);
@@ -3714,7 +3760,7 @@ fn missile_candidates_exclude_empty_dead_passed_and_indestructible_actors() {
 fn missile_reacquires_after_death_slot_reuse_and_passing_and_coasts_without_targets() {
     let mut g = running();
     let mut s = Shot {
-        pos: Vec3 { x: 0, y: 0, z: 200 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 200.0 },
         kind: 3,
         damage: 4,
         ..Shot::EMPTY
@@ -3722,29 +3768,29 @@ fn missile_reacquires_after_death_slot_reuse_and_passing_and_coasts_without_targ
     let mut lock = 0;
     g.actors[0] = enemy(assets::FIGHTER, 100, 0, 700);
     g.steer_missile(&mut s, &mut lock, &test_bank(g.segment_index()));
-    assert_eq!(s.dx, 1);
+    assert_eq!(s.dx, 1.0);
     assert_eq!(lock, 1);
     g.actors[0].kind = 0;
     g.steer_missile(&mut s, &mut lock, &test_bank(g.segment_index()));
     assert_eq!(lock, 0);
     assert_eq!(
-        s.dx, 0,
+        s.dx, 0.0,
         "lost target reduces steering without stale references"
     );
     g.actors[0] = enemy(assets::FIGHTER, -100, 0, 700);
     g.steer_missile(&mut s, &mut lock, &test_bank(g.segment_index()));
     assert_eq!(lock, 1);
-    assert_eq!(s.dx, -1, "a reused slot is considered at its new position");
-    g.actors[0].pos.z = 199;
+    assert_eq!(s.dx, -1.0, "a reused slot is considered at its new position");
+    g.actors[0].pos.z = 199.0;
     g.steer_missile(&mut s, &mut lock, &test_bank(g.segment_index()));
     assert_eq!(lock, 0);
     assert_eq!(
-        s.dx, 0,
+        s.dx, 0.0,
         "the seeker cannot turn back toward a passed target"
     );
     g.shots[0] = s;
     g.update_shots(&test_bank(g.segment_index()));
-    assert_eq!(g.shots[0].pos, Vec3 { x: 0, y: 0, z: 232 });
+    assert_eq!(g.shots[0].pos, Vec3 { x: 0.0, y: 0.0, z: 232.0 });
     for _ in 0..70 {
         g.update_shots(&test_bank(g.segment_index()));
     }
@@ -3786,10 +3832,10 @@ fn actor_slot_reuse_invalidates_all_missile_locks_to_its_previous_occupant() {
             x: -80,
             ..Spawn::default()
         },
-        0,
+        0.0,
         &bank,
     );
-    assert_eq!(g.actors[0].pos.x, -80);
+    assert_eq!(g.actors[0].pos.x, -80.0);
     for slot in 0..SHOTS {
         assert_eq!(g.missile_lock(slot), if slot % 2 == 0 { 0 } else { 2 });
     }
@@ -3804,7 +3850,7 @@ fn actor_slot_reuse_invalidates_all_missile_locks_to_its_previous_occupant() {
             kind: assets::DIVER,
             ..Spawn::default()
         },
-        0,
+        0.0,
         &bank,
     );
     for slot in 0..SHOTS {
@@ -3819,9 +3865,9 @@ fn missile_lock_clears_on_impact_and_range_expiry() {
         g.actors[0] = enemy(assets::FIGHTER, 0, 0, z);
         g.shots[0] = Shot {
             pos: Vec3 {
-                x: 0,
-                y: 0,
-                z: if z == 700 { 668 } else { 2390 },
+                x: 0.0,
+                y: 0.0,
+                z: if z == 700 { 668.0 } else { 2390.0 },
             },
             damage: 4,
             kind: 3,
@@ -3842,7 +3888,7 @@ fn missile_scene_resets_clear_locks_and_respawns_preserve_random_sequence() {
     assert_eq!(g.missile_targets, [0; SHOTS]);
     assert_eq!(g.missile_rng, 0x37);
     g.missile_targets.fill(0xef);
-    g.reset_scene(Mode::Attract, 6, 100);
+    g.reset_scene(Mode::Attract, 6, 100.0);
     assert_eq!(g.missile_targets, [0; SHOTS]);
     assert_eq!(g.missile_rng, 0xA5);
     g.missile_targets.fill(0xef);
@@ -3856,8 +3902,8 @@ fn missile_guidance_reaches_moving_fighters_divers_and_distant_opposite_side_tur
     for kind in [assets::FIGHTER, assets::DIVER, assets::TURRET] {
         for z in [1000, 1200, 1400, 1800] {
             let mut g = running();
-            g.player.x = 100;
-            g.player.y = if kind == assets::TURRET { 65 } else { -65 };
+            g.player.x = 100.0;
+            g.player.y = if kind == assets::TURRET { 65.0 } else { -65.0 };
             g.actors[0] = if kind == assets::TURRET {
                 enemy(kind, -95, -90, z)
             } else {
@@ -3871,9 +3917,11 @@ fn missile_guidance_reaches_moving_fighters_divers_and_distant_opposite_side_tur
                 g.update_actors(&test_bank(g.segment_index()));
                 g.update_shots(&test_bank(g.segment_index()));
                 let after = g.shots[0];
-                assert!((after.dx - before.dx).abs() <= 1);
-                assert!((after.dy - before.dy).abs() <= 1);
-                assert!(after.dx.abs() <= 12 && after.dy.abs() <= 12);
+                // Guidance turns by at most one unit a beat a beat; the f32
+                // sum `v + 1.0` can round the measured change past 1 by an ulp.
+                assert!((after.dx - before.dx).abs() <= 1.0 + 1e-5);
+                assert!((after.dy - before.dy).abs() <= 1.0 + 1e-5);
+                assert!(after.dx.abs() <= 12.0 && after.dy.abs() <= 12.0);
                 if g.actors[0].kind == 0 || g.actors[0].hp < initial_hp {
                     hit = true;
                     assert_eq!(g.shots[0].kind, 0);
@@ -3893,39 +3941,39 @@ fn missile_guidance_reaches_moving_fighters_divers_and_distant_opposite_side_tur
 fn missile_boss_targeting_tracks_live_turrets_then_exposed_core() {
     let mut g = running();
     g.boss_started = true;
-    g.bosses[0].pos.z = 900;
-    let origin = Vec3 { x: 0, y: 0, z: 200 };
+    g.bosses[0].pos.z = 900.0;
+    let origin = Vec3 { x: 0.0, y: 0.0, z: 200.0 };
     let mut lock = 0;
     assert_eq!(
         g.missile_target(origin, &mut lock, &test_bank(g.segment_index())),
         Some((
             Vec3 {
-                x: 130,
-                y: 30,
-                z: 830
+                x: 130.0,
+                y: 30.0,
+                z: 830.0
             },
-            40
+            40.0
         ))
     );
     assert_eq!(lock, 14);
     g.bosses[0].right = 0;
-    g.bosses[0].pos.z = 680;
+    g.bosses[0].pos.z = 680.0;
     assert_eq!(
         g.missile_target(origin, &mut lock, &test_bank(g.segment_index())),
         Some((
             Vec3 {
-                x: -130,
-                y: 30,
-                z: 610
+                x: -130.0,
+                y: 30.0,
+                z: 610.0
             },
-            32
+            32.0
         ))
     );
     assert_eq!(lock, 13);
     g.bosses[0].left = 0;
     assert_eq!(
         g.missile_target(origin, &mut lock, &test_bank(g.segment_index())),
-        Some((Vec3 { x: 0, y: 0, z: 480 }, 32))
+        Some((Vec3 { x: 0.0, y: 0.0, z: 480.0 }, 32.0))
     );
     assert_eq!(lock, 15);
     g.fire_player(255);
@@ -3944,9 +3992,9 @@ fn missile_boss_targeting_tracks_live_turrets_then_exposed_core() {
 fn missile_rejects_shielded_dead_passed_and_inactive_boss_locks() {
     let mut g = running();
     let bank = test_bank(0);
-    let origin = Vec3 { x: 0, y: 0, z: 200 };
+    let origin = Vec3 { x: 0.0, y: 0.0, z: 200.0 };
     g.boss_started = true;
-    g.bosses[0].pos.z = 680;
+    g.bosses[0].pos.z = 680.0;
     let mut lock = 15;
     assert!(g.missile_target(origin, &mut lock, &bank).is_some());
     assert_eq!(lock, 14, "a shielded core lock reacquires a live turret");
@@ -3960,7 +4008,7 @@ fn missile_rejects_shielded_dead_passed_and_inactive_boss_locks() {
     lock = 15;
     assert_eq!(g.missile_target(origin, &mut lock, &bank), None);
     assert_eq!(lock, 0, "targets at the missile depth are no longer ahead");
-    g.bosses[0].pos.z = 680;
+    g.bosses[0].pos.z = 680.0;
     g.boss_started = false;
     lock = 15;
     assert_eq!(g.missile_target(origin, &mut lock, &bank), None);
@@ -3972,7 +4020,7 @@ fn enemy_shot_boxes_cover_their_scaled_boundaries_in_every_roster() {
         let bank = test_bank(level);
         for kind in 1..=bank.enemy_count() {
             let center_y = bank.enemy(kind).center_y as i16;
-            for (offset, hit) in [(28, true), (29, false), (-28, true), (-29, false)] {
+            for (offset, hit) in [(28.0, true), (29.0, false), (-28.0, true), (-29.0, false)] {
                 for axis in 0..3 {
                     let mut g = running();
                     g.actors[0] = enemy(kind, 0, -center_y, 700);
@@ -3981,12 +4029,12 @@ fn enemy_shot_boxes_cover_their_scaled_boundaries_in_every_roster() {
                     // negative probes finish at the front boundary.
                     g.shots[0] = Shot {
                         pos: Vec3 {
-                            x: if axis == 0 { offset } else { 0 },
-                            y: if axis == 1 { offset } else { 0 },
+                            x: if axis == 0 { offset } else { 0.0 },
+                            y: if axis == 1 { offset } else { 0.0 },
                             z: if axis == 2 {
-                                700 + offset - if offset < 0 { 48 } else { 0 }
+                                700.0 + offset - if offset < 0.0 { 48.0 } else { 0.0 }
                             } else {
-                                652
+                                652.0
                             },
                         },
                         kind: 1,
@@ -4017,7 +4065,8 @@ fn scaled_ram_boxes_include_depth_while_obstacles_keep_their_original_depth() {
             (0, depth, false),
         ] {
             let mut g = running();
-            g.actors[0] = enemy(kind, x, -center_y, PLAYER_Z + dz + 8);
+            g.actors[0] = enemy(kind, x, -center_y, 0);
+            g.actors[0].pos.z = PLAYER_Z + f32::from(dz) + 8.0;
             g.update_actors(&test_bank(0));
             assert_eq!(
                 g.shield,
@@ -4042,27 +4091,27 @@ fn actors_fly_through_the_near_plane_until_their_mesh_is_fully_behind_it() {
         let bank = test_bank(level);
         for kind in (1..=bank.enemy_count()).chain([assets::ROCK, assets::BUILDING]) {
             let depths = (0..bank.vertex_count(kind)).map(|index| bank.vertex(kind, index).z);
-            let front = depths.clone().max().unwrap();
-            let back = depths.min().unwrap();
+            let front = depths.clone().fold(f32::MIN, f32::max);
+            let back = depths.fold(f32::MAX, f32::min);
             assert!(
                 ACTOR_RETIRE_Z + front < NEAR,
                 "level {level} kind {kind} can still be visible when retired"
             );
             // A straddling solid still reaches clipping, but can have no
             // front-facing remainder when the camera is inside its hull.
-            let straddle = NEAR - front + 16;
+            let straddle = NEAR - front + 16.0;
             assert!(
                 straddle + back < NEAR,
                 "level {level} kind {kind} fixture does not straddle"
             );
             for (z, drawn) in [
-                (80, Some(true)),
+                (80.0, Some(true)),
                 (straddle, None),
-                (NEAR - front - 1, Some(false)),
+                (NEAR - front - 1.0, Some(false)),
                 (ACTOR_RETIRE_Z, Some(false)),
             ] {
                 let mut g = running();
-                g.actors[0] = enemy(kind, 0, 0, z);
+                g.actors[0] = enemy_at(kind, Vec3::new(0.0, 0.0, z));
                 let mut renderer = Renderer::new();
                 renderer.begin(0);
                 g.render_combat(
@@ -4070,7 +4119,7 @@ fn actors_fly_through_the_near_plane_until_their_mesh_is_fully_behind_it() {
                         sink: &mut renderer,
                         count: 0,
                         limit: 174,
-                        camera_y: 0,
+                        camera_y: 0.0,
                         color_override: 0,
                         extra_flags: 0,
                     },
@@ -4089,7 +4138,7 @@ fn actors_fly_through_the_near_plane_until_their_mesh_is_fully_behind_it() {
                             sink: &mut authored,
                             count: 0,
                             limit: 174,
-                            camera_y: 0,
+                            camera_y: 0.0,
                             color_override: 0,
                             extra_flags: 0,
                         },
@@ -4114,8 +4163,8 @@ fn actors_and_pickups_retire_only_behind_the_near_plane() {
         let mut g = running();
         // The fastest approach is 14 units per tick, so this actor stays
         // above the retire depth; the other one is already behind it.
-        g.actors[0] = enemy(kind, 0, 0, ACTOR_RETIRE_Z + 31);
-        g.actors[1] = enemy(kind, 0, 0, ACTOR_RETIRE_Z - 1);
+        g.actors[0] = enemy_at(kind, Vec3::new(0.0, 0.0, ACTOR_RETIRE_Z + 31.0));
+        g.actors[1] = enemy_at(kind, Vec3::new(0.0, 0.0, ACTOR_RETIRE_Z - 1.0));
         g.update_actors(&bank);
         assert_ne!(
             g.actors[0].kind, 0,
@@ -4130,17 +4179,17 @@ fn actors_and_pickups_retire_only_behind_the_near_plane() {
     let mut g = running();
     g.pickups[0] = Pickup {
         pos: Vec3 {
-            x: 0,
-            y: 0,
+            x: 0.0,
+            y: 0.0,
             z: NEAR + SPEED,
         },
         kind: 2,
     };
     g.pickups[1] = Pickup {
         pos: Vec3 {
-            x: 0,
-            y: 0,
-            z: NEAR + SPEED - 1,
+            x: 0.0,
+            y: 0.0,
+            z: NEAR + SPEED - 1.0,
         },
         kind: 1,
     };
@@ -4172,7 +4221,7 @@ fn scaled_enemy_proxies_cover_distant_and_budget_limited_rendering() {
                         sink: &mut capture,
                         count: 0,
                         limit,
-                        camera_y: 0,
+                        camera_y: 0.0,
                         color_override: 0,
                         extra_flags: 0,
                     },
@@ -4184,13 +4233,17 @@ fn scaled_enemy_proxies_cover_distant_and_budget_limited_rendering() {
                     assets::ROCK | assets::BUILDING => 18,
                     _ => assets::enemy_scaled(18),
                 };
+                let radius = f32::from(radius);
                 let center_y = actor_center(g.actors[0], &bank).y;
                 let xs = capture.0.iter().map(|v| v.x);
                 let ys = capture.0.iter().map(|v| v.y);
-                assert_eq!((xs.clone().min(), xs.max()), (Some(-radius), Some(radius)));
                 assert_eq!(
-                    (ys.clone().min(), ys.max()),
-                    (Some(center_y - radius), Some(center_y + radius))
+                    (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max)),
+                    (-radius, radius)
+                );
+                assert_eq!(
+                    (ys.clone().fold(f32::MAX, f32::min), ys.fold(f32::MIN, f32::max)),
+                    (center_y - radius, center_y + radius)
                 );
             }
         }
@@ -4221,20 +4274,16 @@ fn all_boss_turret_shots_keep_inclusive_bounds_and_ignore_destroyed_sides() {
                     (176, 76, 706, true),
                 ] {
                     let mut game = running();
-                    set_rail(&mut game, stage * SECTION_TICKS + BOSS_START_TICKS);
+                    set_rail(&mut game, stage as f32 * SECTION_TICKS + BOSS_START_TICKS);
                     game.boss_started = true;
-                    game.bosses[0].pos.z = 680;
+                    game.bosses[0].pos.z = 680.0;
                     if side < 0 {
                         game.bosses[0].left = hp;
                     } else {
                         game.bosses[0].right = hp;
                     }
                     game.shots[0] = Shot {
-                        pos: Vec3 {
-                            x: x * side,
-                            y,
-                            z: old_z,
-                        },
+                        pos: Vec3::new((x * side) as f32, y as f32, old_z as f32),
                         kind: 1,
                         damage: 4,
                         ..Shot::EMPTY
@@ -4272,7 +4321,7 @@ fn all_boss_cores_absorb_shielded_shots_at_the_same_inclusive_bounds() {
     for stage in [3, 7, 11] {
         for (left, right) in [(20, 20), (0, 20), (20, 0), (0, 0)] {
             for (x, y, old_z, hit) in [
-                (0, 0, 432, true),
+                (0i16, 0i16, 432i16, true),
                 (-60, 0, 432, true),
                 (60, 0, 432, true),
                 (-61, 0, 432, false),
@@ -4289,13 +4338,13 @@ fn all_boss_cores_absorb_shielded_shots_at_the_same_inclusive_bounds() {
                 (60, 60, 576, true),
             ] {
                 let mut game = running();
-                set_rail(&mut game, stage * SECTION_TICKS + BOSS_START_TICKS);
+                set_rail(&mut game, stage as f32 * SECTION_TICKS + BOSS_START_TICKS);
                 game.boss_started = true;
-                game.bosses[0].pos.z = 680;
+                game.bosses[0].pos.z = 680.0;
                 game.bosses[0].left = left;
                 game.bosses[0].right = right;
                 game.shots[0] = Shot {
-                    pos: Vec3 { x, y, z: old_z },
+                    pos: Vec3::new(x as f32, y as f32, old_z as f32),
                     kind: 1,
                     damage: 4,
                     ..Shot::EMPTY
@@ -4328,16 +4377,16 @@ fn all_boss_shots_keep_actor_priority_and_single_core_death_feedback() {
         let bank = test_bank(stage as u8);
         for side in [-1, 1] {
             let mut game = running();
-            set_rail(&mut game, stage * SECTION_TICKS + BOSS_START_TICKS);
+            set_rail(&mut game, stage as f32 * SECTION_TICKS + BOSS_START_TICKS);
             game.boss_started = true;
-            game.bosses[0].pos.z = 680;
+            game.bosses[0].pos.z = 680.0;
             game.actors[0] = enemy(assets::FIGHTER, 130 * side, 30, 610);
             game.actors[0].hp = 6;
             game.shots[0] = Shot {
                 pos: Vec3 {
-                    x: 130 * side,
-                    y: 30,
-                    z: 562,
+                    x: (130 * side) as f32,
+                    y: 30.0,
+                    z: 562.0,
                 },
                 kind: 1,
                 damage: 4,
@@ -4354,14 +4403,14 @@ fn all_boss_shots_keep_actor_priority_and_single_core_death_feedback() {
             assert!(game.pop_audio().is_none());
         }
         let mut game = running();
-        set_rail(&mut game, stage * SECTION_TICKS + BOSS_START_TICKS);
+        set_rail(&mut game, stage as f32 * SECTION_TICKS + BOSS_START_TICKS);
         game.boss_started = true;
-        game.bosses[0].pos.z = 680;
+        game.bosses[0].pos.z = 680.0;
         game.bosses[0].left = 0;
         game.bosses[0].right = 0;
         game.bosses[0].core = 4;
         let shot = Shot {
-            pos: Vec3 { x: 0, y: 0, z: 432 },
+            pos: Vec3 { x: 0.0, y: 0.0, z: 432.0 },
             kind: 1,
             damage: 4,
             ..Shot::EMPTY
@@ -4403,12 +4452,12 @@ fn enlarged_carrier_targets_are_reachable_and_fire_from_the_visible_parts() {
         ] {
             let mut g = running();
             g.boss_started = true;
-            g.bosses[0].pos.z = 680;
+            g.bosses[0].pos.z = 680.0;
             g.shots[0] = Shot {
                 pos: Vec3 {
-                    x: x * side,
-                    y: 30,
-                    z: 562,
+                    x: (x * side) as f32,
+                    y: 30.0,
+                    z: 562.0,
                 },
                 kind: 1,
                 damage: 1,
@@ -4425,8 +4474,8 @@ fn enlarged_carrier_targets_are_reachable_and_fire_from_the_visible_parts() {
         for (boss_z, player_x) in [(900, 0), (680, 100 * side)] {
             let mut g = running();
             g.boss_started = true;
-            g.bosses[0].pos.z = boss_z;
-            g.player.x = player_x;
+            g.bosses[0].pos.z = boss_z as f32;
+            g.player.x = player_x as f32;
             if side < 0 {
                 g.bosses[0].right = 0;
             } else {
@@ -4444,37 +4493,37 @@ fn enlarged_carrier_targets_are_reachable_and_fire_from_the_visible_parts() {
         }
     }
     let mut g = running();
-    set_rail(&mut g, 11 * SECTION_TICKS + BOSS_START_TICKS);
-    g.bosses[0].pos.z = 680;
-    g.ticks = 40;
+    set_rail(&mut g, 11.0 * SECTION_TICKS + BOSS_START_TICKS);
+    g.bosses[0].pos.z = 680.0;
+    g.ticks = 40.0;
     g.update_boss();
     assert_eq!(
         g.shots[0].pos,
         Vec3 {
-            x: -130,
-            y: 66,
-            z: 554
+            x: -130.0,
+            y: 66.0,
+            z: 554.0
         }
     );
     assert_eq!(
         g.shots[1].pos,
         Vec3 {
-            x: 130,
-            y: 66,
-            z: 554
+            x: 130.0,
+            y: 66.0,
+            z: 554.0
         }
     );
     g.shots.fill(Shot::EMPTY);
     g.bosses[0].left = 0;
     g.bosses[0].right = 0;
-    g.ticks = 50;
+    g.ticks = 50.0;
     g.update_boss();
     assert_eq!(
         g.shots[0].pos,
         Vec3 {
-            x: -28,
-            y: 0,
-            z: 480
+            x: -28.0,
+            y: 0.0,
+            z: 480.0
         }
     );
     assert_eq!(
@@ -4482,14 +4531,14 @@ fn enlarged_carrier_targets_are_reachable_and_fire_from_the_visible_parts() {
         "exposed carrier alternates fast core bursts"
     );
     g.shots.fill(Shot::EMPTY);
-    g.ticks = 75;
+    g.ticks = 75.0;
     g.update_boss();
     assert_eq!(
         g.shots[0].pos,
         Vec3 {
-            x: 28,
-            y: 0,
-            z: 480
+            x: 28.0,
+            y: 0.0,
+            z: 480.0
         }
     );
 }
@@ -4505,9 +4554,9 @@ fn missiles_obey_obstacle_collision_and_boss_core_protection() {
     assert_eq!(g.score, 0);
     g.actors[0] = Actor::EMPTY;
     g.boss_started = true;
-    g.bosses[0].pos.z = 680;
+    g.bosses[0].pos.z = 680.0;
     g.shots[0] = Shot {
-        pos: Vec3 { x: 0, y: 0, z: 450 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 450.0 },
         kind: 3,
         damage: 4,
         ..Shot::EMPTY
@@ -4519,7 +4568,7 @@ fn missiles_obey_obstacle_collision_and_boss_core_protection() {
 #[test]
 fn missile_pool_priority_preserves_charge_and_ordinary_shot_rules() {
     let missile = Shot {
-        pos: Vec3 { x: 0, y: 0, z: 198 },
+        pos: Vec3 { x: 0.0, y: 0.0, z: 198.0 },
         kind: 3,
         damage: 4,
         ..Shot::EMPTY
@@ -4532,9 +4581,9 @@ fn missile_pool_priority_preserves_charge_and_ordinary_shot_rules() {
     for (i, shot) in g.shots.iter_mut().enumerate() {
         *shot = Shot {
             pos: Vec3 {
-                x: 0,
-                y: 0,
-                z: 300 + i as i16 * 10,
+                x: 0.0,
+                y: 0.0,
+                z: 300.0 + i as f32 * 10.0,
             },
             kind: 1,
             ..Shot::EMPTY
@@ -4559,9 +4608,9 @@ fn missile_pool_priority_preserves_charge_and_ordinary_shot_rules() {
     for (i, shot) in g.shots.iter_mut().enumerate() {
         *shot = Shot {
             pos: Vec3 {
-                x: 0,
-                y: 0,
-                z: 300 + i as i16,
+                x: 0.0,
+                y: 0.0,
+                z: 300.0 + i as f32,
             },
             ..missile
         };
@@ -4569,7 +4618,7 @@ fn missile_pool_priority_preserves_charge_and_ordinary_shot_rules() {
     g.missile_targets.fill(13);
     g.add_shot(missile);
     assert_eq!(
-        g.shots[23].pos.z, 198,
+        g.shots[23].pos.z, 198.0,
         "all-missile saturation still fires the charge"
     );
     assert_eq!((g.missile_lock(22), g.missile_lock(23)), (13, 0));
@@ -4582,10 +4631,10 @@ fn missile_pool_priority_preserves_charge_and_ordinary_shot_rules() {
 fn damage_flash_is_independent_of_immunity_and_resets_with_the_run() {
     let mut g = Game::new();
     g.reset_run();
-    assert_eq!((g.invulnerability, g.hit_flash_ticks), (50, 0));
-    g.invulnerability = 0;
+    assert_eq!((g.invulnerability, g.hit_flash_ticks), (50.0, 0.0));
+    g.invulnerability = 0.0;
     g.damage_player(12);
-    assert_eq!((g.shield, g.hit_flash_ticks), (88, 35));
+    assert_eq!((g.shield, g.hit_flash_ticks), (88, 35.0));
     let bytes = empty_segment(0);
     let segment = Segment::new(&bytes).unwrap();
     for _ in 0..10 {
@@ -4594,26 +4643,22 @@ fn damage_flash_is_independent_of_immunity_and_resets_with_the_run() {
     g.damage_player(12);
     assert_eq!(
         (g.shield, g.hit_flash_ticks),
-        (88, 25),
+        (88, 25.0),
         "ignored hits do not restart the flash"
     );
     for _ in 0..25 {
         g.tick(&segment, &test_bank(g.segment_index()));
     }
-    assert_eq!(g.hit_flash_ticks, 0);
+    assert_eq!(g.hit_flash_ticks, 0.0);
     g.damage_player(12);
-    assert_eq!(g.hit_flash_ticks, 35);
+    assert_eq!(g.hit_flash_ticks, 35.0);
     g.mode = Mode::Victory;
-    assert_eq!(
-        g.player_appearance() >> 8,
-        0,
-        "victory never freezes a white hull"
-    );
+    assert!(!g.player_appearance().1, "victory never freezes a white hull");
     g.respawn();
-    assert_eq!((g.invulnerability, g.hit_flash_ticks), (100, 0));
-    g.hit_flash_ticks = 35;
+    assert_eq!((g.invulnerability, g.hit_flash_ticks), (100.0, 0.0));
+    g.hit_flash_ticks = 35.0;
     g.reset_run();
-    assert_eq!(g.hit_flash_ticks, 0);
+    assert_eq!(g.hit_flash_ticks, 0.0);
 }
 #[test]
 fn full_eighteen_stage_campaign_is_winnable_with_regular_joystick_input() {
@@ -4632,18 +4677,18 @@ fn full_eighteen_stage_campaign_is_winnable_with_regular_joystick_input() {
         let bank = AssetBank::new(&model_bytes).unwrap();
         #[cfg(not(feature = "host-tools"))]
         let bank = test_bank(section);
-        let mut target = Vec3 { x: 0, y: 0, z: 800 };
+        let mut target = Vec3 { x: 0.0, y: 0.0, z: 800.0 };
         if g.boss_started && !g.boss_defeated {
             if let Some(boss) = g.bosses[..g.boss_count()].iter().find(|boss| boss.core > 0) {
                 let part = if boss.left > 0 { 0 } else if boss.right > 0 { 1 } else { 2 };
                 target = boss.part_position(part, g.boss_divisor());
-                target.x = target.x.clamp(-100, 100);
-                target.y = target.y.clamp(-65, 65);
+                target.x = target.x.clamp(-100.0, 100.0);
+                target.y = target.y.clamp(-65.0, 65.0);
             }
         } else {
-            let mut nearest = 2400;
+            let mut nearest = 2400.0;
             for actor in &g.actors {
-                if actor.kind != 0 && actor.hp != 255 && actor.pos.z > 300 && actor.pos.z < nearest
+                if actor.kind != 0 && actor.hp != 255 && actor.pos.z > 300.0 && actor.pos.z < nearest
                 {
                     target = actor_center(*actor, &bank);
                     nearest = actor.pos.z;
@@ -4651,9 +4696,9 @@ fn full_eighteen_stage_campaign_is_winnable_with_regular_joystick_input() {
             }
             // Recover shields before resuming a flank attack. Wide formations
             // can keep an attack target present while a reward passes behind us.
-            if nearest == 2400 || g.shield < 100 {
+            if nearest == 2400.0 || g.shield < 100 {
                 for pickup in &g.pickups {
-                    if pickup.kind == 1 && pickup.pos.z > 200 {
+                    if pickup.kind == 1 && pickup.pos.z > 200.0 {
                         target = pickup.pos;
                         break;
                     }
@@ -4661,18 +4706,19 @@ fn full_eighteen_stage_campaign_is_winnable_with_regular_joystick_input() {
             }
         }
         // The ship carries momentum: steer on where it will stop (about
-        // eleven ticks of travel), as a pilot leads with the stick.
-        let ahead_x = g.player.x + (g.flight.vel[0] >> 5);
-        let ahead_y = g.player.y + (g.flight.vel[1] >> 5);
+        // eleven ticks of travel), as a pilot leads with the stick. Eight
+        // beats of the current velocity (the old Q8 `vel >> 5`).
+        let ahead_x = g.player.x + g.flight.vel[0] * 8.0 * BEAT_SECONDS;
+        let ahead_y = g.player.y + g.flight.vel[1] * 8.0 * BEAT_SECONDS;
         let mut bits = FIRE;
-        if target.x - ahead_x > 3 {
+        if target.x - ahead_x > 3.0 {
             bits |= RIGHT;
-        } else if target.x - ahead_x < -3 {
+        } else if target.x - ahead_x < -3.0 {
             bits |= LEFT;
         }
-        if target.y - ahead_y > 3 {
+        if target.y - ahead_y > 3.0 {
             bits |= UP;
-        } else if target.y - ahead_y < -3 {
+        } else if target.y - ahead_y < -3.0 {
             bits |= DOWN;
         }
         // Defensive double taps use the same input path as the hardware; the
@@ -4684,7 +4730,7 @@ fn full_eighteen_stage_campaign_is_winnable_with_regular_joystick_input() {
             0 | 2 => bits = (bits & !(LEFT | RIGHT)) | dodge,
             _ => {}
         }
-        if g.roll_ticks > 0 {
+        if g.roll_ticks > 0.0 {
             bits = (bits & !(LEFT | RIGHT)) | if g.roll_direction < 0 { LEFT } else { RIGHT };
         }
         if g.boss_started && matches!(tick % 200, 0 | 2) {
@@ -4709,7 +4755,7 @@ fn full_eighteen_stage_campaign_is_winnable_with_regular_joystick_input() {
                 tick >= MISSION_TICKS as u32
                     + (assets::SEGMENT_COUNT as u32 - 1) * TRANSITION_TICKS as u32
             );
-            assert!(scenic_ticks >= (assets::SEGMENT_COUNT as u16 - 1) * TRANSITION_TICKS);
+            assert!(scenic_ticks >= (assets::SEGMENT_COUNT as u16 - 1) * TRANSITION_TICKS as u16);
             assert!(g.score >= units(5000));
             return;
         }
@@ -4728,8 +4774,8 @@ fn full_eighteen_stage_campaign_is_winnable_with_regular_joystick_input() {
 #[test]
 fn level_rosters_have_distinct_movement_and_attack_tactics() {
     let player = Vec3 {
-        x: 90,
-        y: 30,
+        x: 90.0,
+        y: 30.0,
         z: PLAYER_Z,
     };
     let mut poses = [[[Vec3::default(); 4]; 3]; 4];
@@ -4738,7 +4784,7 @@ fn level_rosters_have_distinct_movement_and_attack_tactics() {
         for kind in 1..=test_bank([0, 2, 6, 11][level as usize]).enemy_count() {
             let mut actor = enemy(kind, -90, 0, 1800);
             for age in 1..=180 {
-                actor.age = age;
+                actor.age = age as f32;
                 attacks[level as usize][kind as usize - 1] +=
                     enemies::step(level, &mut actor, &player, 0) as u16;
                 if let Some(sample) = [16, 64, 112, 152].iter().position(|&v| v == age) {
@@ -4747,16 +4793,16 @@ fn level_rosters_have_distinct_movement_and_attack_tactics() {
             }
         }
     }
-    assert_ne!(poses[0][0][0].x, -90, "patrol weaves");
-    assert_eq!(poses[0][1][0].x, -58, "diver pursues to its lane edge");
-    assert_eq!(poses[0][2][2].x, -90, "ground gun holds its lane");
-    assert!(poses[1][0][1].x > 0, "skimmer crosses the canyon");
+    assert_ne!(poses[0][0][0].x, -90.0, "patrol weaves");
+    assert_eq!(poses[0][1][0].x, -58.0, "diver pursues to its lane edge");
+    assert_eq!(poses[0][2][2].x, -90.0, "ground gun holds its lane");
+    assert!(poses[1][0][1].x > 0.0, "skimmer crosses the canyon");
     assert!(
-        poses[1][1][0].y > 0 && poses[1][1][1].y < 0,
+        poses[1][1][0].y > 0.0 && poses[1][1][1].y < 0.0,
         "swooper changes altitude"
     );
     assert_eq!(attacks[1][2], 2, "wall battery fires a paired burst");
-    assert_eq!(poses[2][0][0].z, 1800 - 16 * 6, "gunship approaches slowly");
+    assert_eq!(poses[2][0][0].z, 1800.0 - 16.0 * 6.0, "gunship approaches slowly");
     assert_eq!(
         poses[2][1][2].z, poses[2][1][3].z,
         "lance holds before rushing"
@@ -4764,13 +4810,13 @@ fn level_rosters_have_distinct_movement_and_attack_tactics() {
     assert_eq!(attacks[2][1], 2, "lance fires twice during its hold");
     assert_eq!(attacks[2][2], 2, "bunker requests a fan attack");
     assert!(
-        poses[3][0].iter().all(|p| (-122..=-58).contains(&p.x)),
+        poses[3][0].iter().all(|p| (-122.0..=-58.0).contains(&p.x)),
         "guard holds the flank"
     );
-    assert_eq!(poses[3][1][0].x, -58, "rammer tracks to its lane edge");
+    assert_eq!(poses[3][1][0].x, -58.0, "rammer tracks to its lane edge");
     for profile in [0, 3] {
         assert!(
-            poses[profile][1].iter().all(|p| (-122..=-58).contains(&p.x)),
+            poses[profile][1].iter().all(|p| (-122.0..=-58.0).contains(&p.x)),
             "pursuit remains inside the authored side lane"
         );
     }
@@ -4789,20 +4835,20 @@ fn every_level_enemy_uses_banked_health_rewards_and_missile_guidance() {
         for kind in 1..=bank.enemy_count() {
             exercised += 1;
             let mut g = running();
-            set_rail(&mut g, level as u16 * SECTION_TICKS);
+            set_rail(&mut g, level as f32 * SECTION_TICKS);
             let spawn = Spawn {
                 kind,
                 x: 85,
                 y: 25,
                 ..Spawn::default()
             };
-            g.spawn_actor(spawn, 0, &bank);
+            g.spawn_actor(spawn, 0.0, &bank);
             assert_eq!(g.actors[0].hp, bank.enemy(kind).hp);
             let center = actor_center(g.actors[0], &bank);
             for _ in 0..bank.enemy(kind).hp {
                 g.shots[0] = Shot {
                     pos: Vec3 {
-                        z: center.z - 48,
+                        z: center.z - 48.0,
                         ..center
                     },
                     damage: 1,
@@ -4815,9 +4861,9 @@ fn every_level_enemy_uses_banked_health_rewards_and_missile_guidance() {
             assert_eq!(g.score, bank.enemy(kind).score);
             assert_eq!(g.bomb_kills, 1);
 
-            g.spawn_actor(spawn, 0, &bank);
-            g.player.x = -100;
-            g.player.y = -65;
+            g.spawn_actor(spawn, 0.0, &bank);
+            g.player.x = -100.0;
+            g.player.y = -65.0;
             let initial_hp = g.actors[0].hp;
             g.fire_player(255);
             for _ in 0..100 {
@@ -4833,7 +4879,7 @@ fn every_level_enemy_uses_banked_health_rewards_and_missile_guidance() {
             );
 
             g.actors = [Actor::EMPTY; ACTORS];
-            g.spawn_actor(spawn, 0, &bank);
+            g.spawn_actor(spawn, 0.0, &bank);
             g.bomb(&bank);
             assert_eq!(g.actors[0].kind, 0, "bomb kill level {level} kind {kind}");
         }
@@ -4845,21 +4891,23 @@ fn every_level_enemy_uses_banked_health_rewards_and_missile_guidance() {
 fn lance_guidance_uses_hold_and_rush_speed_and_fans_keep_one_audio_cue() {
     let bank = test_bank(6);
     let mut g = running();
-    set_rail(&mut g, 6 * SECTION_TICKS);
+    set_rail(&mut g, 6.0 * SECTION_TICKS);
     g.actors[0] = enemy(2, 50, 0, 904);
-    g.actors[0].age = 112;
+    g.actors[0].age = 112.0;
     g.update_actors(&bank);
-    assert_eq!(g.missile_target(g.player, &mut 0, &bank).unwrap().1, 32);
-    g.actors[0].age = 152;
+    assert_eq!(g.missile_target(g.player, &mut 0, &bank).unwrap().1, 32.0);
+    g.actors[0].age = 152.0;
     g.update_actors(&bank);
-    assert_eq!(g.missile_target(g.player, &mut 0, &bank).unwrap().1, 46);
-    g.enemy_attack(Vec3 { x: 0, y: 0, z: 900 }, 2);
-    let mut velocities = [0; 3];
+    assert_eq!(g.missile_target(g.player, &mut 0, &bank).unwrap().1, 46.0);
+    g.enemy_attack(Vec3 { x: 0.0, y: 0.0, z: 900.0 }, 2);
+    let mut velocities = [0.0f32; 3];
     for (at, shot) in g.shots.iter().filter(|s| s.kind == 2).enumerate() {
         velocities[at] = shot.dx;
     }
-    velocities.sort();
-    assert_eq!(velocities, [-2, 0, 2]);
+    velocities.sort_by(f32::total_cmp);
+    for (actual, expected) in velocities.into_iter().zip([-2.0, 0.0, 2.0]) {
+        crate::assert_near!(actual, expected, 1e-4);
+    }
     assert_eq!(g.pop_audio().unwrap().effect, Effect::EnemyFire);
     assert!(g.pop_audio().is_none());
 }
@@ -4871,7 +4919,7 @@ fn a_defeated_carrier_does_not_spawn_remaining_escorts() {
     bytes[18] = assets::FIGHTER;
     let segment = Segment::new(&bytes).unwrap();
     let mut g = running();
-    set_rail(&mut g, 11 * SECTION_TICKS);
+    set_rail(&mut g, 11.0 * SECTION_TICKS);
     g.boss_defeated = true;
     g.tick(&segment, &test_bank(11));
     assert_eq!(g.spawn_cursor, 1);
@@ -4925,12 +4973,12 @@ fn white_hit_flash_preserves_ship_and_exhaust_geometry_without_recoloring_the_sc
     let bytes = empty_segment(0);
     let segment = Segment::new(&bytes).unwrap();
     let mut g = running();
-    g.ticks = 2; // This was a hidden phase under the old immunity blink.
+    g.ticks = 2.0; // This was a hidden phase under the old immunity blink.
     let normal = capture(&g, &bank, &segment);
     let hull_faces = bank.face_count(assets::PLAYER) as usize;
-    g.invulnerability = 35;
+    g.invulnerability = 35.0;
     for timer in 0..=35 {
-        g.hit_flash_ticks = timer;
+        g.hit_flash_ticks = timer as f32;
         let actual = capture(&g, &bank, &segment);
         let white = timer != 0 && ((35 - timer) / 10) % 2 == 0;
         assert_eq!(
@@ -4950,13 +4998,13 @@ fn white_hit_flash_preserves_ship_and_exhaust_geometry_without_recoloring_the_sc
             "flash timer {timer} changed exhaust or terrain"
         );
     }
-    g.hit_flash_ticks = 0;
-    for protection in [50, 35, 1, 100] {
+    g.hit_flash_ticks = 0.0;
+    for protection in [50.0, 35.0, 1.0, 100.0] {
         g.invulnerability = protection;
         let actual = capture(&g, &bank, &segment);
         assert_eq!(actual.faces[..actual.count], normal.faces[..normal.count]);
     }
-    g.hit_flash_ticks = 35;
+    g.hit_flash_ticks = 35.0;
     g.mode = Mode::Victory;
     let victory = capture(&g, &bank, &segment);
     assert_eq!(victory.faces[..hull_faces], normal.faces[..hull_faces]);
@@ -4979,7 +5027,7 @@ fn fully_occupied_scene_keeps_critical_geometry_inside_command_budget() {
     impl GeometrySink for CountScenery {
         fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, _: u8, _: u8) {
             self.total += 1;
-            if a.z > 2400 && b.z > 2400 && c.z > 2400 {
+            if a.z > 2400.0 && b.z > 2400.0 && c.z > 2400.0 {
                 self.cloud_faces += 1;
             }
         }
@@ -4988,10 +5036,10 @@ fn fully_occupied_scene_keeps_critical_geometry_inside_command_budget() {
     let bank = AssetBank::new(&data).unwrap();
     let mut g = running();
     g.boss_started = true;
-    g.bosses[0].pos.z = 680;
+    g.bosses[0].pos.z = 680.0;
     for a in &mut g.actors {
         *a = Actor {
-            pos: Vec3 { x: 0, y: 0, z: 100 },
+            pos: Vec3 { x: 0.0, y: 0.0, z: 100.0 },
             kind: assets::TURRET,
             hp: 6,
             ..Actor::EMPTY
@@ -4999,7 +5047,7 @@ fn fully_occupied_scene_keeps_critical_geometry_inside_command_budget() {
     }
     for s in &mut g.shots {
         *s = Shot {
-            pos: Vec3 { x: 0, y: 0, z: 300 },
+            pos: Vec3 { x: 0.0, y: 0.0, z: 300.0 },
             kind: 2,
             damage: 12,
             ..Shot::EMPTY
@@ -5007,14 +5055,14 @@ fn fully_occupied_scene_keeps_critical_geometry_inside_command_budget() {
     }
     for p in &mut g.pickups {
         *p = Pickup {
-            pos: Vec3 { x: 0, y: 0, z: 400 },
+            pos: Vec3 { x: 0.0, y: 0.0, z: 400.0 },
             kind: 1,
         };
     }
     for e in &mut g.explosions {
         *e = Explosion {
-            pos: Vec3 { x: 0, y: 0, z: 500 },
-            ticks: 9,
+            pos: Vec3 { x: 0.0, y: 0.0, z: 500.0 },
+            ticks: 9.0,
             color: 7,
         };
     }
@@ -5024,7 +5072,7 @@ fn fully_occupied_scene_keeps_critical_geometry_inside_command_budget() {
         scene[5] = theme;
         let segment = Segment::new(&scene).unwrap();
         for phase in 0..64 {
-            set_rail(&mut g, ((theme as u16 * SECTION_TICKS + 63) & !63) + phase);
+            set_rail(&mut g, ((theme as u32 * SECTION_TICKS as u32 + 63) & !63) + phase);
             let mut scenery = CountScenery {
                 total: 0,
                 cloud_faces: 0,
@@ -5056,11 +5104,11 @@ fn real_enemy_rosters_fit_saturated_and_near_scenes_with_identical_staged_pixels
         for &(x, y) in &[(0, 0), (-100, -65), (100, 65), (-100, 65), (100, -65)] {
             for (near, moving) in [(false, false), (true, false), (false, true), (true, true)] {
                 let mut g = running();
-                set_rail(&mut g, level as u16 * SECTION_TICKS + 60);
-                g.player.x = x;
-                g.player.y = y;
+                set_rail(&mut g, level as f32 * SECTION_TICKS + 60.0);
+                g.player.x = x as f32;
+                g.player.y = y as f32;
                 g.boss_started = g.stage_info.boss_kind != 0;
-                g.bosses[0].pos.z = if near { 100 } else { 680 };
+                g.bosses[0].pos.z = if near { 100.0 } else { 680.0 };
                 for (i, actor) in g.actors.iter_mut().enumerate() {
                     let kind = 1 + i as u8 % bank.enemy_count();
                     *actor = enemy(
@@ -5072,12 +5120,12 @@ fn real_enemy_rosters_fit_saturated_and_near_scenes_with_identical_staged_pixels
                     actor.hp = bank.enemy(kind).hp;
                     if moving {
                         let depth = actor.pos.z;
-                        actor.pos.z = 1800;
+                        actor.pos.z = 1800.0;
                         // Include extrema, the sentry's feint, and pursuit
                         // commitment before stressing the near-plane pass.
                         let age = [16, 32, 48, 80, 96, 112, 128, 192, 255, 256, 124, 92][i];
                         for tick in 1..=age {
-                            actor.age = tick;
+                            actor.age = tick as f32;
                             enemies::step(level, actor, &g.player, i as u8);
                         }
                         actor.pos.z = depth;
@@ -5086,9 +5134,9 @@ fn real_enemy_rosters_fit_saturated_and_near_scenes_with_identical_staged_pixels
                 for (i, shot) in g.shots.iter_mut().enumerate() {
                     *shot = Shot {
                         pos: Vec3 {
-                            x: (i as i16 % 3 - 1) * 40,
-                            y: 0,
-                            z: if near { 40 } else { 300 },
+                            x: ((i as i16 % 3 - 1) * 40) as f32,
+                            y: 0.0,
+                            z: if near { 40.0 } else { 300.0 },
                         },
                         kind: 2,
                         damage: 12,
@@ -5098,9 +5146,9 @@ fn real_enemy_rosters_fit_saturated_and_near_scenes_with_identical_staged_pixels
                 for pickup in &mut g.pickups {
                     *pickup = Pickup {
                         pos: Vec3 {
-                            x: 60,
-                            y: 0,
-                            z: 300,
+                            x: 60.0,
+                            y: 0.0,
+                            z: 300.0,
                         },
                         kind: 1,
                     };
@@ -5108,11 +5156,11 @@ fn real_enemy_rosters_fit_saturated_and_near_scenes_with_identical_staged_pixels
                 for explosion in &mut g.explosions {
                     *explosion = Explosion {
                         pos: Vec3 {
-                            x: -60,
-                            y: 20,
-                            z: 300,
+                            x: -60.0,
+                            y: 20.0,
+                            z: 300.0,
                         },
-                        ticks: 10,
+                        ticks: 10.0,
                         color: 7,
                     };
                 }
@@ -5171,15 +5219,15 @@ fn saturated_bridge_weapons_preserve_foreground_and_match_staged_rendering() {
             for y in [-65, 65] {
                 let mut game = running();
                 game.mode = Mode::Transition;
-                set_rail(&mut game, (section as u16 + 1) * SECTION_TICKS);
-                game.player.x = x;
-                game.player.y = y;
+                set_rail(&mut game, (section as f32 + 1.0) * SECTION_TICKS);
+                game.player.x = x as f32;
+                game.player.y = y as f32;
                 for (index, shot) in game.shots.iter_mut().enumerate() {
                     *shot = Shot {
                         pos: Vec3 {
-                            x: (index as i16 % 7 - 3) * 30,
-                            y: (index as i16 % 5 - 2) * 22,
-                            z: 198 + index as i16 * 83,
+                            x: ((index as i16 % 7 - 3) * 30) as f32,
+                            y: ((index as i16 % 5 - 2) * 22) as f32,
+                            z: (198 + index as i16 * 83) as f32,
                         },
                         kind: if index & 1 == 0 { 1 } else { 3 },
                         damage: if index & 1 == 0 { 1 } else { 4 },
@@ -5189,18 +5237,18 @@ fn saturated_bridge_weapons_preserve_foreground_and_match_staged_rendering() {
                 for (index, explosion) in game.explosions.iter_mut().enumerate() {
                     *explosion = Explosion {
                         pos: Vec3 {
-                            x: (index as i16 - 3) * 36,
-                            y: (index as i16 % 3 - 1) * 35,
-                            z: 400 + index as i16 * 150,
+                            x: ((index as i16 - 3) * 36) as f32,
+                            y: ((index as i16 % 3 - 1) * 35) as f32,
+                            z: (400 + index as i16 * 150) as f32,
                         },
-                        ticks: 1 + index as u8 * 3,
+                        ticks: 1.0 + index as f32 * 3.0,
                         color: 7,
                     };
                 }
-                for elapsed in 0..TRANSITION_TICKS {
-                    game.transition_ticks = elapsed;
-                    game.ticks = elapsed;
-                    game.roll_ticks = 1 + (elapsed % 25) as u8;
+                for elapsed in 0..TRANSITION_TICKS as u16 {
+                    game.transition_ticks = f32::from(elapsed);
+                    game.ticks = f32::from(elapsed);
+                    game.roll_ticks = 1.0 + f32::from(elapsed % 25);
                     game.roll_direction = if elapsed & 1 == 0 { -1 } else { 1 };
                     direct.begin(game.sky_color());
                     game.render(&mut direct, &bank, &segment);
@@ -5282,10 +5330,10 @@ fn missile_ready_is_once_per_recharge_and_pause_consumes_crossings_silently() {
 fn low_shield_is_an_edge_rearms_with_healing_and_never_masks_death() {
     let mut g=running();g.shield=30;
     g.damage_player(5);assert_eq!(g.pop_audio().unwrap().effect,Effect::LowShield);
-    g.invulnerability=0;g.damage_player(1);assert_eq!(g.pop_audio().unwrap().effect,Effect::PlayerHit);
-    g.shield=50;g.invulnerability=0;g.damage_player(30);
+    g.invulnerability=0.0;g.damage_player(1);assert_eq!(g.pop_audio().unwrap().effect,Effect::PlayerHit);
+    g.shield=50;g.invulnerability=0.0;g.damage_player(30);
     assert_eq!(g.pop_audio().unwrap().effect,Effect::LowShield);
-    g.invulnerability=0;g.damage_player(100);
+    g.invulnerability=0.0;g.damage_player(100);
     assert_eq!(g.pop_audio().unwrap().effect,Effect::PlayerDeath);assert!(g.pop_audio().is_none());
 }
 #[test]
@@ -5309,7 +5357,7 @@ fn laser_and_missile_contacts_emit_one_principal_impact_or_destruction_cue() {
             let mut g = running();
             g.actors[0] = enemy(kind, -80, if kind == assets::ROCK { -20 } else { 0 }, 520);
             g.actors[0].hp = hp;
-            g.shots[0] = Shot { pos: Vec3 { x: -80, y: 0, z: 480 },
+            g.shots[0] = Shot { pos: Vec3 { x: -80.0, y: 0.0, z: 480.0 },
                                kind: shot_kind, damage: 4, ..Shot::EMPTY };
             g.update_shots(&bank);
             assert_eq!(g.actors[0].hp, expected_hp, "kind {shot_kind}, hp {hp}");
@@ -5331,7 +5379,7 @@ fn player_damage_emits_one_cue_and_protected_contacts_remain_silent() {
                                        (30, 30, Effect::PlayerDeath)] {
         let mut g = running();
         g.shield = shield;
-        g.invulnerability = 0;
+        g.invulnerability = 0.0;
         g.damage_player(damage);
         assert_eq!(g.pop_audio().unwrap().effect, expected);
         assert!(g.pop_audio().is_none());
@@ -5355,7 +5403,7 @@ fn crowded_game_queue_preserves_player_damage_and_bomb_feedback() {
         g.sound(effect, x);
     }
     g.bomb(&test_bank(0));
-    g.invulnerability = 0;
+    g.invulnerability = 0.0;
     g.damage_player(5);
     let mut effects = Vec::new();
     while let Some(event) = g.pop_audio() { effects.push(event.effect); }
@@ -5369,7 +5417,7 @@ fn weapon_onsets_follow_the_ship_with_a_narrow_screen_center() {
     for charge in [0, 255] {
         for (x, pan) in [(-80, -100), (-10, -100), (-9, 0), (0, 0),
                          (9, 0), (10, 100), (80, 100)] {
-            g.player.x = x;
+            g.player.x = x as f32;
             g.fire_player(charge);
             assert_eq!(g.pop_audio(), Some(AudioEvent {
                 effect: if charge == 255 { Effect::MissileLaunch } else { Effect::Fire },
@@ -5379,9 +5427,9 @@ fn weapon_onsets_follow_the_ship_with_a_narrow_screen_center() {
         }
     }
     // A queued onset keeps its position when the ship crosses the screen.
-    g.player.x = -80;
+    g.player.x = -80.0;
     g.fire_player(0);
-    g.player.x = 80;
+    g.player.x = 80.0;
     g.fire_player(0);
     assert_eq!(g.pop_audio().unwrap().pan, -100);
     assert_eq!(g.pop_audio().unwrap().pan, 100);
@@ -5394,13 +5442,13 @@ fn enemy_fire_and_impacts_use_depth_as_well_as_world_x() {
     for (x, z, pan) in [(-21, 400, -100), (-20, 400, 0), (20, 400, 0),
                         (21, 400, 100), (20, 380, 100), (-20, 380, -100)] {
         let mut g = running();
-        g.enemy_shot(Vec3 { x, y: 0, z });
+        g.enemy_shot(Vec3::new(f32::from(x), 0.0, f32::from(z)));
         assert_eq!(g.pop_audio(), Some(AudioEvent { effect: Effect::EnemyFire, pan }));
         g.shots = [Shot::EMPTY; SHOTS];
         g.actors[0] = enemy(assets::FIGHTER, x, 0, z);
         g.actors[0].hp = 6;
         g.shots[0] = Shot {
-            pos: Vec3 { x, y: 0, z: z - 40 },
+            pos: Vec3::new(f32::from(x), 0.0, f32::from(z - 40)),
             kind: 1,
             damage: 4,
             ..Shot::EMPTY
@@ -5416,13 +5464,13 @@ fn player_roll_damage_and_pickup_follow_their_source() {
     for side in [-1, 1] {
         let pan = (side * 100) as i8;
         let mut g = running();
-        g.player.x = side * 80;
+        g.player.x = (side * 80) as f32;
         g.controls.roll_pending = side as i8;
         g.update_player_controls(&test_bank(0));
         assert_eq!(g.pop_audio(), Some(AudioEvent { effect: Effect::Roll, pan }));
         g.damage_player(10);
         assert_eq!(g.pop_audio(), Some(AudioEvent { effect: Effect::PlayerHit, pan }));
-        g.invulnerability = 0;
+        g.invulnerability = 0.0;
         g.shield = 30;
         g.damage_player(5);
         assert_eq!(g.pop_audio(), Some(AudioEvent { effect: Effect::LowShield, pan }));
@@ -5439,7 +5487,7 @@ fn player_roll_damage_and_pickup_follow_their_source() {
 #[test]
 fn bomb_destruction_keeps_each_screen_side_while_bomb_stays_global() {
     let mut g = running();
-    g.player.x = 80;
+    g.player.x = 80.0;
     for (i, x) in [-80, 80].into_iter().enumerate() {
         g.actors[i] = enemy(assets::FIGHTER, x, 0, 500);
         g.actors[i].hp = 1;
@@ -5482,28 +5530,31 @@ fn player_raster_fixture(
 fn reticle_probe_matches_player_raster_through_flight_attitudes() {
     let bank = test_bank(0);
     let mut game = Game::preview_at_for_test(0);
-    game.stage_ticks = 200;
+    game.stage_ticks = 200.0;
     let mut hits = 0;
     let mut misses = 0;
-    for y in [-65, 0, 65] {
-        for bank_angle in [-flight::BANK_MAX, 0, flight::BANK_MAX] {
+    for y in [-65.0f32, 0.0, 65.0] {
+        for bank_angle in [-flight::BANK_MAX, 0.0, flight::BANK_MAX] {
             for roll in [0, 7, 15, 23] {
                 game.player.y = y;
-                game.player.x = if roll == 7 { -100 } else if roll == 23 { 100 } else { 0 };
+                game.player.x = if roll == 7 { -100.0 } else if roll == 23 { 100.0 } else { 0.0 };
                 game.flight.bank = bank_angle;
-                game.flight.pitch = if y < 0 { -11 * 256 } else { 11 * 256 };
-                game.roll_ticks = roll;
+                game.flight.pitch = if y < 0.0 { -flight::PITCH_MAX } else { flight::PITCH_MAX };
+                game.roll_ticks = roll as f32;
                 for boosted in [false, true] {
                     game.controls.flags &= !BOOST_ACTIVE;
                     if boosted {
                         game.controls.flags |= BOOST_ACTIVE;
                     }
-                    game.boost_cycle = if boosted { BOOST_TICKS + BOOST_COOLDOWN_TICKS } else { 0 };
-                    for phase in [0, 4] {
+                    game.boost_cycle = if boosted { BOOST_TICKS + BOOST_COOLDOWN_TICKS } else { 0.0 };
+                    for phase in [0.0, 4.0] {
                         game.ticks = phase;
                         let (scene, pixels) = player_raster_fixture(&game, &bank);
-                        // The real aim and a grid through the hull and both exhausts.
-                        let aim = game.reticle_position();
+                        // The real aim and a grid through the hull and both exhausts:
+                        // the probe takes the pixel holding the unrounded aim point.
+                        let aim = game
+                            .reticle_position()
+                            .map(|(x, y)| (x.floor() as i16, y.floor() as i16));
                         for py in (0..200).step_by(4) {
                             for px in (0..160).step_by(4) {
                                 let points = [aim, Some((px, py)), Some((px + 1, py + 1))];
@@ -5532,11 +5583,11 @@ fn reticle_probe_matches_player_raster_through_flight_attitudes() {
 fn reticle_probe_covers_pixels_added_by_afterburner_exhaust() {
     let bank = test_bank(0);
     let mut game = Game::preview_at_for_test(0);
-    game.stage_ticks = 200;
-    for phase in [0, 4] {
+    game.stage_ticks = 200.0;
+    for phase in [0.0, 4.0] {
         game.ticks = phase;
         game.controls.flags &= !BOOST_ACTIVE;
-        game.boost_cycle = 0;
+        game.boost_cycle = 0.0;
         let (normal_scene, normal_pixels) = player_raster_fixture(&game, &bank);
         game.controls.flags |= BOOST_ACTIVE;
         game.boost_cycle = BOOST_TICKS + BOOST_COOLDOWN_TICKS;
@@ -5587,7 +5638,7 @@ fn victory_preserves_enabled_soundtrack_mode_and_returns_with_galactic_dash() {
     assert!(game.menu_soundtrack);
     assert!(!game.menu_soundtrack_enabled(), "results keep their own music");
     assert_eq!(game.menu_music_track, Track::GalacticDash as u8);
-    game.reset_scene(Mode::Title, 0, 0);
+    game.reset_scene(Mode::Title, 0, 0.0);
     assert!(game.menu_soundtrack_enabled());
     assert_eq!(game.menu_music_override(), Track::GalacticDash as u8);
     assert_eq!(game.hud().menu_music, MenuMusicStatus::Soundtrack);

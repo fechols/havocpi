@@ -10,27 +10,20 @@ struct Bounds {
     max: Vec3,
 }
 
-fn model_bounds(bank: &AssetBank<'_>, kind: u8, age: u16) -> Bounds {
+fn model_bounds(bank: &AssetBank<'_>, kind: u8, age: f32) -> Bounds {
+    // Rolling enemies turn two 256ths of a turn a beat, as rendered.
     let roll = if bank.enemy(kind).render_mode == 1 {
-        (age as u8).wrapping_mul(2)
+        crate::math::turns256(age * 2.0)
     } else {
-        0
+        0.0
     };
-    let matrix = RotationMatrix::new(0, 0, roll);
+    let matrix = RotationMatrix::new(0.0, 0.0, roll);
     let mut bounds = Bounds {
-        min: Vec3 {
-            x: i16::MAX,
-            y: i16::MAX,
-            z: i16::MAX,
-        },
-        max: Vec3 {
-            x: i16::MIN,
-            y: i16::MIN,
-            z: i16::MIN,
-        },
+        min: Vec3::new(f32::MAX, f32::MAX, f32::MAX),
+        max: Vec3::new(f32::MIN, f32::MIN, f32::MIN),
     };
     for index in 0..bank.vertex_count(kind) {
-        let point = matrix.apply(bank.vertex_bytes(kind, index), 8 - bank.shift(kind));
+        let point = matrix.apply(bank.vertex(kind, index));
         bounds.min.x = bounds.min.x.min(point.x);
         bounds.min.y = bounds.min.y.min(point.y);
         bounds.min.z = bounds.min.z.min(point.z);
@@ -42,14 +35,14 @@ fn model_bounds(bank: &AssetBank<'_>, kind: u8, age: u16) -> Bounds {
 }
 
 // Signed distance to the finite near-plane rectangle, scaled by 133 so its
-// vertical half-height (800/133) remains exact. Positive means separated.
-fn clearance(bounds: Bounds, position: Vec3) -> Option<i32> {
+// vertical half-height (800/133) is a whole number. Positive means separated.
+fn clearance(bounds: Bounds, position: Vec3) -> Option<f32> {
     if position.z + bounds.min.z > NEAR || position.z + bounds.max.z < NEAR {
         return None;
     }
-    let x = (position.x + bounds.min.x - NEAR).max(-NEAR - position.x - bounds.max.x) as i32 * 133;
-    let y = ((position.y + bounds.min.y - 40) as i32 * 133 - 800)
-        .max((40 - position.y - bounds.max.y) as i32 * 133 - 800);
+    let x = (position.x + bounds.min.x - NEAR).max(-NEAR - position.x - bounds.max.x) * 133.0;
+    let y = ((position.y + bounds.min.y - 40.0) * 133.0 - 800.0)
+        .max((40.0 - position.y - bounds.max.y) * 133.0 - 800.0);
     Some(x.max(y))
 }
 
@@ -58,16 +51,15 @@ struct Pass {
     repeated: bool,
     seed: u8,
     nearest: usize,
-    clearance: i32,
+    clearance: f32,
     start_tick: u16,
     poses: Vec<Actor>,
 }
 
 fn closest_pass(stage: u8, kind: u8, segment: &Segment<'_>, bank: &AssetBank<'_>) -> Pass {
-    let bounds: [Bounds; 256] = core::array::from_fn(|age| model_bounds(bank, kind, age as u16));
     let mut best: Option<Pass> = None;
     let mut game = Game::new();
-    game.reset_scene(Mode::Attract, stage, 0);
+    game.reset_scene(Mode::Attract, stage, 0.0);
     for spawn in 0..segment.spawn_count() {
         let record = segment.spawn(spawn);
         if record.kind != kind {
@@ -81,32 +73,28 @@ fn closest_pass(stage: u8, kind: u8, segment: &Segment<'_>, bank: &AssetBank<'_>
                 game.actors.fill(Actor::EMPTY);
                 game.spawn_encounter(
                     record,
-                    start_tick * 8 - distance,
+                    f32::from(start_tick * 8 - distance),
                     bank,
                     spawn | if repeated { 0x80 } else { 0 },
                 );
                 let mut actor = game.actors[0];
                 assert_eq!(actor.kind, kind);
                 let mut poses = Vec::new();
-                let mut minimum = i32::MAX;
+                let mut minimum = f32::MAX;
                 let mut nearest = 0;
                 while actor.pos.z >= ACTOR_RETIRE_Z {
-                    if let Some(gap) = clearance(bounds[actor.age as u8 as usize], actor.pos) {
+                    if let Some(gap) = clearance(model_bounds(bank, kind, actor.age), actor.pos) {
                         if gap < minimum {
                             minimum = gap;
                             nearest = poses.len();
                         }
                     }
                     poses.push(actor);
-                    actor.age += 1;
+                    actor.age += 1.0;
                     enemies::step(
                         game.stage_info.enemy_profile,
                         &mut actor,
-                        &Vec3 {
-                            x: 0,
-                            y: 0,
-                            z: PLAYER_Z,
-                        },
+                        &Vec3::new(0.0, 0.0, PLAYER_Z),
                         0,
                     );
                 }
@@ -173,7 +161,7 @@ fn export_close_flybys_and_hostile_bullets() {
         let segment = Segment::new(&records).unwrap();
         let pass = closest_pass(stage, kind, &segment, &bank);
         assert!(
-            pass.clearance >= 133,
+            pass.clearance >= 133.0,
             "stage {stage} has an unsafe selected fly-by: {}/133",
             pass.clearance
         );
@@ -182,7 +170,7 @@ fn export_close_flybys_and_hostile_bullets() {
         for offset in offsets {
             let index = (pass.nearest as i16 + offset).max(0) as usize;
             let mut game = Game::new();
-            game.reset_scene(Mode::Playing, stage, pass.start_tick + index as u16);
+            game.reset_scene(Mode::Playing, stage, f32::from(pass.start_tick + index as u16));
             if let Some(&actor) = pass.poses.get(index) {
                 game.actors[0] = actor;
             }
@@ -199,23 +187,23 @@ fn export_close_flybys_and_hostile_bullets() {
             tiles.push(pixels);
         }
     }
-    for z in [60, 180, 500] {
+    for z in [60.0f32, 180.0, 500.0] {
         let mut game = Game::new();
-        game.reset_scene(Mode::Playing, 0, 0);
+        game.reset_scene(Mode::Playing, 0, 0.0);
         game.shots[0] = Shot {
             kind: 2,
             damage: 6,
-            pos: Vec3 { x: 30, y: 40, z },
+            pos: Vec3::new(30.0, 40.0, z),
             ..Shot::EMPTY
         };
         let mut renderer = Renderer::new();
         renderer.begin(0);
-        diamond(&mut renderer, Vec3 { x: -30, y: 0, z }, 5, 7);
+        diamond(&mut renderer, Vec3::new(-30.0, 0.0, z), 5.0, 7);
         game.render_effects(&mut SceneBudget {
             sink: &mut renderer,
             count: 0,
             limit: 174,
-            camera_y: 40,
+            camera_y: 40.0,
             color_override: 0,
             extra_flags: 0,
         });

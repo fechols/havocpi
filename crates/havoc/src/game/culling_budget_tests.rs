@@ -2,19 +2,19 @@ use super::*;
 use crate::render::{Renderer, BAND_PIXELS, NEAR, TRIANGLE_CAPACITY};
 use std::vec::Vec;
 
-fn point(x: i16, y: i16, z: i16) -> Vec3 {
-    Vec3 { x, y, z }
+fn point(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
 }
 
 fn front() -> [Vec3; 3] {
-    [point(-24, -16, 128), point(0, 16, 128), point(24, -16, 128)]
+    [point(-24.0, -16.0, 128.0), point(0.0, 16.0, 128.0), point(24.0, -16.0, 128.0)]
 }
 
 fn clipped() -> [Vec3; 3] {
     [
-        point(-16, -16, NEAR / 2),
-        point(0, 16, 64),
-        point(16, -16, 64),
+        point(-16.0, -16.0, NEAR / 2.0),
+        point(0.0, 16.0, 64.0),
+        point(16.0, -16.0, 64.0),
     ]
 }
 
@@ -27,7 +27,7 @@ fn budget(renderer: &mut Renderer, limit: u16) -> SceneBudget<'_, Renderer> {
         sink: renderer,
         count: 0,
         limit,
-        camera_y: 0,
+        camera_y: 0.0,
         color_override: 0,
         extra_flags: 0,
     }
@@ -95,11 +95,11 @@ fn planar_bank(backface_copies: u8) -> [u8; assets::MODEL_SIZE] {
     bytes
 }
 
-fn actor(x: i16) -> Actor {
+fn actor(x: f32) -> Actor {
     Actor {
         kind: assets::FIGHTER,
         hp: 3,
-        pos: point(x, 0, 500),
+        pos: point(x, 0.0, 500.0),
         ..Actor::EMPTY
     }
 }
@@ -111,7 +111,7 @@ fn rejected_faces_cost_nothing_and_near_clipping_costs_both_commands() {
     let start = scene.begin_group();
     let [a, b, c] = front();
     emit(&mut scene, [a, c, b], 7);
-    emit(&mut scene, front().map(|p| point(p.x + 4000, p.y, p.z)), 7);
+    emit(&mut scene, front().map(|p| point(p.x + 4000.0, p.y, p.z)), 7);
     emit(&mut scene, [a, a, a], 7);
     assert_eq!(scene.count, 0);
     emit(&mut scene, clipped(), 5);
@@ -136,10 +136,10 @@ fn exact_limit_mesh_accepts_late_backfaces_without_truncation() {
             &mut scene,
             &bank,
             assets::FIGHTER,
-            point(0, 0, 128),
-            0,
-            0,
-            0,
+            point(0.0, 0.0, 128.0),
+            0.0,
+            0.0,
+            0.0,
             false,
         );
         assert_eq!(scene.count, 4, "extra backs: {backfaces}");
@@ -212,8 +212,8 @@ fn failed_full_actor_becomes_a_complete_proxy_and_preserves_later_active_actor()
     let bytes = planar_bank(0);
     let bank = AssetBank::new(&bytes).unwrap();
     let mut game = Game::new();
-    game.actors[0] = actor(-90);
-    game.actors[ACTORS - 1] = actor(90);
+    game.actors[0] = actor(-90.0);
+    game.actors[ACTORS - 1] = actor(90.0);
     let mut renderer = Renderer::new();
     {
         let mut scene = budget(&mut renderer, 4);
@@ -229,7 +229,7 @@ fn failed_full_actor_becomes_a_complete_proxy_and_preserves_later_active_actor()
         diamond(
             &mut expected,
             game.actors[slot].pos,
-            assets::enemy_scaled(22),
+            f32::from(assets::enemy_scaled(22)),
             5,
         );
     }
@@ -243,8 +243,8 @@ fn extra_mesh_backfaces_and_empty_actor_slots_do_not_reduce_accepted_detail() {
         let bytes = planar_bank(backfaces);
         let bank = AssetBank::new(&bytes).unwrap();
         let mut game = Game::new();
-        game.actors[0] = actor(-90);
-        game.actors[ACTORS - 1] = actor(90);
+        game.actors[0] = actor(-90.0);
+        game.actors[ACTORS - 1] = actor(90.0);
         let mut renderer = Renderer::new();
         {
             let mut scene = budget(&mut renderer, 6);

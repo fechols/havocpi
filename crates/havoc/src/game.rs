@@ -1,5 +1,13 @@
-//! Deterministic 50 Hz rail-shooter simulation. Input is sampled independently at
-//! display refresh rate, so PAL and NTSC use the same millisecond gesture windows.
+//! Deterministic rail-shooter simulation. Input is sampled independently at
+//! display refresh rate, so every display uses the same millisecond gesture
+//! windows.
+//!
+//! Time is continuous and counted in the C64 game's 20 ms *beats*: every
+//! authored quantity is a speed per beat or a duration in beats, so the
+//! numbers read as they were made. A tick lasts `dt` beats (1 at 50 Hz, 5/12
+//! at 120 Hz; `set_tick_hz`). Motion moves by its speed times `dt`; timers
+//! count down by `dt`; events authored on whole beats (fire gates, cadences)
+//! happen when their beat is crossed, once each at any tick length.
 use crate::assets::{self, AssetBank, Segment, Spawn, StageInfo};
 use crate::audio::{AudioEvent, Effect, MusicState};
 use crate::{emit_mesh, GeometrySink, Vec3, TERRAIN_CLEAR_GEOMETRY};
@@ -15,42 +23,45 @@ pub const RIGHT: u8 = 8;
 pub const FIRE: u8 = 16;
 pub const BOOST: u8 = 32;
 pub const INPUT_MASK: u8 = UP | DOWN | LEFT | RIGHT | FIRE | BOOST;
-pub const BOOST_TICKS: u16 = 100;
-pub const BOOST_COOLDOWN_TICKS: u16 = 200;
+/// Beats the afterburner burns for, and cools for afterwards.
+pub const BOOST_TICKS: f32 = 100.0;
+pub const BOOST_COOLDOWN_TICKS: f32 = 200.0;
 pub const MISSION_DISTANCE: u32 = assets::SEGMENT_DISTANCE * assets::SEGMENT_COUNT as u32;
 /// Scenic crossing length in rail units (eight seconds at cruise speed).
-pub const TRANSITION_TICKS: u16 = 400;
+pub const TRANSITION_TICKS: f32 = 400.0;
 /// Fixed camera-space backdrop geometry; nearer scene geometry still occludes it.
 pub(crate) const STATIC_SKY: u8 = 2;
-const PLAYER_Z: i16 = 180;
+const PLAYER_Z: f32 = 180.0;
 /// Beats a barrel roll spins for.
-const ROLL_TICKS: u8 = 25;
+const ROLL_TICKS: f32 = 25.0;
 /// Beats an explosion grows for.
-const EXPLOSION_TICKS: u8 = 18;
-const SPEED: i16 = 8;
+const EXPLOSION_TICKS: f32 = 18.0;
+/// World units the rail advances a beat (eight per rail unit).
+const SPEED: f32 = 8.0;
 /// The second player's ship joins and returns to the right of the first's lane.
-const SECOND_SHIP_X: i16 = 48;
-/// Nearest whole-unit radius to a three-quarter-size hostile projectile.
-const ENEMY_SHOT_RADIUS: i16 = 4;
+const SECOND_SHIP_X: f32 = 48.0;
+/// A three-quarter-size hostile projectile.
+const ENEMY_SHOT_RADIUS: f32 = 4.0;
 /// Actors fly past the camera instead of vanishing: they stay alive and drawn
 /// until the deepest actor mesh (72 units, checked by the asset tests) is
 /// entirely behind the near plane, where the renderer rejects every face.
-pub const ACTOR_RETIRE_Z: i16 = crate::render::NEAR - 72;
-const ENEMY_RAM_DEPTH: i16 = assets::enemy_scaled(32);
-const BOSS_TURRET_X: i16 = 65 * assets::BOSS_SCALE;
-const BOSS_TURRET_Y: i16 = 15 * assets::BOSS_SCALE;
-const BOSS_TURRET_Z: i16 = -35 * assets::BOSS_SCALE;
-const BOSS_CORE_Z: i16 = -100 * assets::BOSS_SCALE;
-const BOSS_TURRET_RADIUS: i16 = 23 * assets::BOSS_SCALE;
-const BOSS_CORE_RADIUS: i16 = 30 * assets::BOSS_SCALE;
-const BOSS_HIT_DEPTH: i16 = 48 * assets::BOSS_SCALE;
-const PICKUP_MAGNET_RANGE: i16 = 64;
-const PICKUP_MAGNET_DEPTH: i16 = 240;
-const PICKUP_MAGNET_SPEED: i16 = 2;
+pub const ACTOR_RETIRE_Z: f32 = crate::render::NEAR - 72.0;
+const ENEMY_RAM_DEPTH: f32 = assets::enemy_scaled(32) as f32;
+const BOSS_TURRET_X: f32 = (65 * assets::BOSS_SCALE) as f32;
+const BOSS_TURRET_Y: f32 = (15 * assets::BOSS_SCALE) as f32;
+const BOSS_TURRET_Z: f32 = (-35 * assets::BOSS_SCALE) as f32;
+const BOSS_CORE_Z: f32 = (-100 * assets::BOSS_SCALE) as f32;
+const BOSS_TURRET_RADIUS: f32 = (23 * assets::BOSS_SCALE) as f32;
+const BOSS_CORE_RADIUS: f32 = (30 * assets::BOSS_SCALE) as f32;
+const BOSS_HIT_DEPTH: f32 = (48 * assets::BOSS_SCALE) as f32;
+const PICKUP_MAGNET_RANGE: f32 = 64.0;
+const PICKUP_MAGNET_DEPTH: f32 = 240.0;
+const PICKUP_MAGNET_SPEED: f32 = 2.0;
 const BOSS_SIDE_HP: u8 = 40;
 const BOSS_CORE_HP: u8 = 120;
-pub const SECTION_TICKS: u16 = 3750;
-pub const MISSION_TICKS: u32 = SECTION_TICKS as u32 * assets::SEGMENT_COUNT as u32;
+/// Rail units in a section.
+pub const SECTION_TICKS: f32 = 3750.0;
+pub const MISSION_TICKS: u32 = 3750 * assets::SEGMENT_COUNT as u32;
 /// Points per stored score unit: every award is a multiple of it.
 pub const SCORE_UNIT: u32 = 25;
 const _: () = assert!(25 % SCORE_UNIT == 0 && 50 % SCORE_UNIT == 0 && 5000 % SCORE_UNIT == 0);
@@ -59,14 +70,16 @@ const _: () = assert!(25 % SCORE_UNIT == 0 && 50 % SCORE_UNIT == 0 && 5000 % SCO
 pub(crate) const fn units(points: u32) -> u16 {
     (points / SCORE_UNIT) as u16
 }
-const BOSS_START_TICKS: u16 = 1000;
-const SPACE_BOSS_START_TICKS: u16 = 2500;
-const ATTRACT_TICKS: u16 = 750;
+const BOSS_START_TICKS: f32 = 1000.0;
+const SPACE_BOSS_START_TICKS: f32 = 2500.0;
+const ATTRACT_TICKS: f32 = 750.0;
 const ACTORS: usize = 12;
 /// Repeat ordinary encounters after 3.375 seconds without enlarging the cache.
 const ENEMY_REPEAT_DISTANCE: u16 = 1350;
-const ENEMY_HIT_FLASH_TICKS: u8 = 10;
-const ENEMY_HIT_FLASH_PENDING: u8 = ENEMY_HIT_FLASH_TICKS * 2 + 1;
+/// Beats of white and then of recovery after an enemy takes damage.
+const ENEMY_HIT_FLASH_TICKS: f32 = 10.0;
+/// An enemy hit awaiting its first rendered frame.
+const ENEMY_HIT_FLASH_PENDING: f32 = ENEMY_HIT_FLASH_TICKS * 2.0 + 1.0;
 const SHOTS: usize = 24;
 const MISSILE_SEED: u8 = 0xa5;
 const AUDIO_CAPACITY: usize = 8;
@@ -82,6 +95,44 @@ const BOMB_PENDING: u8 = 16;
 const START_PENDING: u8 = 32;
 const BOOST_PENDING: u8 = 64;
 const BOOST_ACTIVE: u8 = 128;
+/// The animation clock wraps after this many beats (as the C64's 16-bit
+/// counter did), which keeps its fractional precision fine.
+const CLOCK_PERIOD: f32 = 65536.0;
+/// One beat in seconds.
+pub const BEAT_SECONDS: f32 = 0.02;
+
+/// `clock + step`, where both are whole numbers of ticks of `grid` beats (the
+/// exact `50 / hz`): the sum lands exactly on that grid, so a clock advanced by
+/// thousands of ticks never drifts (f32 sums of 5/12 would) and whole-beat
+/// thresholds are met on the tick the arithmetic says. A clock off the grid
+/// (set by hand) just adds.
+#[inline(always)]
+fn advance_clock(clock: f32, step: f32, grid: f64) -> f32 {
+    let sum = clock + step;
+    let ticks = (f64::from(sum) / grid).round();
+    let on_grid = (ticks * grid) as f32;
+    if f64::from((sum - on_grid).abs()) <= 1e-2 * grid { on_grid } else { sum }
+}
+
+/// Wrap the animation clock after a whole number of ticks close to
+/// `CLOCK_PERIOD`, so it stays on its tick grid.
+#[inline(always)]
+fn wrap_clock(clock: f32, grid: f64) -> f32 {
+    let period = ((f64::from(CLOCK_PERIOD) / grid).floor() * grid) as f32;
+    if clock >= period { advance_clock(clock, -period, grid) } else { clock }
+}
+
+/// The whole beats `n` crossed by a clock moving from `prev` to `now`:
+/// `prev < n <= now`. One each at 50 Hz, one on some ticks at 120 Hz.
+#[inline(always)]
+fn beats_crossed(prev: f32, now: f32) -> core::ops::RangeInclusive<i32> {
+    // A clock landing within a thousandth of a beat of a whole beat has
+    // reached it (f32 sums of 5/12 drift by far less).
+    let first = (prev + 1e-3).floor() as i32 + 1;
+    let last = (now + 1e-3).floor() as i32;
+    first..=last
+}
+
 
 // Per-level switches compile into three bytes. Shadow ink is selected separately
 // by shadow_color so the Space Carrier can contrast with its gray deck.
@@ -121,18 +172,8 @@ static SHADOW_LEVELS: [u8; 3] = {
 mod enemies;
 pub mod flight;
 mod math;
-pub mod rate;
-use rate::Rate;
 use flight::Flight;
 use math::swept_z;
-
-
-/// Terminal simulation replaces the level-specific enemy tail on the C64.
-#[no_mangle]
-#[inline(never)]
-pub unsafe extern "C" fn game_terminal(game: *mut (), bank: *const ()) {
-    (*(game as *mut Game)).tick_nonplaying(&*bank.cast::<AssetBank<'_>>());
-}
 
 #[derive(Clone, Copy, Default, Debug)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
@@ -180,7 +221,7 @@ pub enum MenuMusicStatus {
 static MENU_TRACK_NEIGHBORS: [[crate::digital::Track; crate::digital::Track::ALL.len()]; 2] =
     crate::digital::SOUNDTRACK_NEIGHBORS;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hud {
     pub mode: Mode,
     pub story_mode: bool,
@@ -197,26 +238,27 @@ pub struct Hud {
     /// Distance into the current section, 0..=30,000 world units.
     pub distance: u16,
     pub section: u8,
-    pub roll_ticks: u8,
+    pub roll_ticks: f32,
     /// Combined remaining boss health, normalized to 0..100.
     pub boss_shield: u8,
     pub boss_kind: u8,
-    /// Elapsed victory-reveal ticks, capped at the settled results screen.
-    pub victory_ticks: u16,
+    /// Elapsed victory-reveal beats, capped at the settled results screen.
+    pub victory_ticks: f32,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Actor {
     pos: Vec3,
-    origin_x: i16,
-    origin_y: i16,
-    age: u16,
+    origin_x: f32,
+    origin_y: f32,
+    /// Beats since the actor entered.
+    age: f32,
     kind: u8,
     hp: u8,
     flags: u8,
-    approach_speed: u8,
+    /// Its closing speed, world units a beat (missile guidance leads by it).
+    approach_speed: f32,
 }
 impl Actor {
     #[inline(always)]
@@ -225,57 +267,59 @@ impl Actor {
         self.flags & assets::SMALL_DEBRIS != 0
     }
     const EMPTY: Self = Self {
-        pos: Vec3 { x: 0, y: 0, z: 0 },
-        origin_x: 0,
-        origin_y: 0,
-        age: 0,
+        pos: Vec3::ZERO,
+        origin_x: 0.0,
+        origin_y: 0.0,
+        age: 0.0,
         kind: 0,
         hp: 0,
         flags: 0,
-        approach_speed: 0,
+        approach_speed: 0.0,
     };
 }
 #[derive(Clone, Copy)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Shot {
     pos: Vec3,
-    dx: i8,
-    dy: i8,
+    /// Sideways and vertical velocity, world units a beat.
+    dx: f32,
+    dy: f32,
     damage: u8,
     kind: u8,
 }
 impl Shot {
     const EMPTY: Self = Self {
-        pos: Vec3 { x: 0, y: 0, z: 0 },
-        dx: 0,
-        dy: 0,
+        pos: Vec3::ZERO,
+        dx: 0.0,
+        dy: 0.0,
         damage: 0,
         kind: 0,
     };
 }
 #[derive(Clone, Copy)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Pickup {
     pos: Vec3,
     kind: u8,
 }
 impl Pickup {
     const EMPTY: Self = Self {
-        pos: Vec3 { x: 0, y: 0, z: 0 },
+        pos: Vec3::ZERO,
         kind: 0,
     };
 }
 #[derive(Clone, Copy)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Explosion {
     pos: Vec3,
-    ticks: u8,
+    /// Beats left to grow.
+    ticks: f32,
     color: u8,
 }
 impl Explosion {
     const EMPTY: Self = Self {
-        pos: Vec3 { x: 0, y: 0, z: 0 },
-        ticks: 0,
+        pos: Vec3::ZERO,
+        ticks: 0.0,
         color: 0,
     };
 }
@@ -406,52 +450,49 @@ impl Controls {
 /// exactly this order; the second player's waits in `Game::reserve`.
 /// `Game::swap_seats` exchanges the two, so every ship routine (controls,
 /// flight, weapons, damage, scoring) serves either player unchanged.
+///
+/// The timers count beats.
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Ship {
     controls: Controls,
     player: Vec3,
     flight: Flight,
     score: u16,
     kills: u16,
-    boost_cycle: u16,
+    boost_cycle: f32,
+    shot_cooldown: f32,
+    invulnerability: f32,
+    hit_flash_ticks: f32,
+    roll_ticks: f32,
+    roll_cooldown: f32,
+    respawn_ticks: f32,
     shield: u8,
     bombs: u8,
     bomb_kills: u8,
     lives: u8,
-    shot_cooldown: u8,
-    invulnerability: u8,
-    hit_flash_ticks: u8,
-    roll_ticks: u8,
-    roll_cooldown: u8,
     roll_direction: i8,
-    respawn_ticks: u8,
-    /// The phase the barrel roll began at (`since`; always 0 at 50 Hz).
-    /// Also keeps the record an even length, so no padding byte joins the
-    /// swap.
-    roll_born: u8,
 }
 impl Ship {
     const EMPTY: Self = Self {
         controls: Controls::NEW,
-        player: Vec3 { x: 0, y: 0, z: 0 },
+        player: Vec3::ZERO,
         flight: Flight::ZERO,
         score: 0,
         kills: 0,
-        boost_cycle: 0,
+        boost_cycle: 0.0,
+        shot_cooldown: 0.0,
+        invulnerability: 0.0,
+        hit_flash_ticks: 0.0,
+        roll_ticks: 0.0,
+        roll_cooldown: 0.0,
+        respawn_ticks: 0.0,
         shield: 0,
         bombs: 0,
         bomb_kills: 0,
         lives: 0,
-        shot_cooldown: 0,
-        invulnerability: 0,
-        hit_flash_ticks: 0,
-        roll_ticks: 0,
-        roll_cooldown: 0,
         roll_direction: 0,
-        respawn_ticks: 0,
-        roll_born: 0,
     };
 }
 
@@ -472,7 +513,7 @@ pub struct DeviceSample {
 
 /// All simulation state is resident; no heap, filesystem, or REU access occurs
 /// here. Asset records and meshes are supplied by the platform's prefetched views.
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[repr(C)]
 pub struct Game {
     // The first player's ship: these fields stay first, matching `Ship`.
@@ -484,23 +525,21 @@ pub struct Game {
     /// 25-point units: 16-bit arithmetic still reaches past the 999,999 display.
     score: u16,
     kills: u16,
-    // 300..201 active, 200..1 cooling, 0 ready. Both phases use real 50 Hz ticks.
-    boost_cycle: u16,
+    // 300..200 active, 200..0 cooling, 0 ready, in beats.
+    boost_cycle: f32,
+    shot_cooldown: f32,
+    invulnerability: f32,
+    hit_flash_ticks: f32,
+    roll_ticks: f32,
+    roll_cooldown: f32,
+    // Respawning mode's delay; in co-op, also a downed ship's return delay.
+    respawn_ticks: f32,
     shield: u8,
     bombs: u8,
     // Low nibble: kills toward a bomb; high nibble: pickup opportunities (0..2).
     bomb_kills: u8,
     lives: u8,
-    shot_cooldown: u8,
-    invulnerability: u8,
-    hit_flash_ticks: u8,
-    roll_ticks: u8,
-    roll_cooldown: u8,
     roll_direction: i8,
-    // Respawning mode's delay; in co-op, also a downed ship's return delay.
-    respawn_ticks: u8,
-    // `Ship::roll_born`.
-    roll_born: u8,
     // Kept beside the leading ship so co-op code addresses both with
     // short offsets.
     /// The second player's ship while the first player's occupies the
@@ -512,7 +551,7 @@ pub struct Game {
     /// True while `swap_seats` has the second player's ship in front.
     swapped: bool,
     /// Co-op camera target: the flying ships' mean x and y.
-    view: [i16; 2],
+    view: [f32; 2],
     /// Arguments of the closure passed to `each_ship`.
     hit_amount: u8,
     hit_dodge: bool,
@@ -521,7 +560,7 @@ pub struct Game {
     ship_bank: usize,
     /// The point enemy fire aims at; on the target it alternates between
     /// the flying ships each tick (updated with the ships).
-    aim: [i16; 2],
+    aim: [f32; 2],
     aim_turn: u8,
     /// Lives for a new or rejoining ship: 99 in Story mode, else 3.
     start_lives: u8,
@@ -529,14 +568,17 @@ pub struct Game {
     staged: [InputSample; 2],
     mode: Mode,
     presentation_event: PresentationEvent,
-    // Each rail unit is eight world units; a boost advances two per tick. Duration
-    // may exceed 65535 ticks without widening the hot simulation arithmetic.
-    stage_ticks: u16,
+    /// The rail's position in the section, in rail units of eight world
+    /// units; a boost advances two a beat.
+    stage_ticks: f32,
     stage_id: u8,
     stage_info: StageInfo,
-    transition_ticks: u16,
-    ticks: u16,
-    menu_ticks: u16,
+    /// Rail units travelled through a scenic crossing.
+    transition_ticks: f32,
+    /// The animation clock, in beats (wrapping at `CLOCK_PERIOD`).
+    ticks: f32,
+    /// Beats in the current menu, attract tour or result screen.
+    menu_ticks: f32,
     menu_activity: bool,
     /// Menu track selection survives scene resets; victory selects Galactic.
     menu_music_track: u8,
@@ -552,7 +594,8 @@ pub struct Game {
     spawn_segment: u8,
     bosses: [BossInstance; 4],
     boss_phase: u8,
-    boss_split_ticks: u8,
+    /// Beats left of a splitting wave's flight.
+    boss_split_ticks: f32,
     boss_started: bool,
     boss_defeated: bool,
     actors: [Actor; ACTORS],
@@ -564,39 +607,19 @@ pub struct Game {
     // marks a projectile fired by the second player.
     missile_targets: [u8; SHOTS],
     missile_rng: u8,
-    // Separate feedback state preserves the native 16-byte Actor ABI:
-    // 0 ready, 1..10 normal recovery, 11..20 white, 21 awaiting its first frame.
-    actor_hit_flash_ticks: [u8; ACTORS],
-    damage_feedback_tick: u16,
+    // Beats of hit feedback: 0 ready, up to 10 recovering, up to 20 white,
+    // 21 awaiting its first frame.
+    actor_hit_flash_ticks: [f32; ACTORS],
+    damage_feedback_tick: f32,
     // Adds only boosted travel to the continuous dust clock, never combat time.
-    extra_travel_ticks: u16,
-    /// The 120 Hz game's state; the C64 ticks at 50 Hz and has none.
-    tempo: Tempo,
-}
-
-/// The state a game ticking faster than its 50 Hz beat needs (`rate`), kept
-/// apart so the C64's resident `Game` stays exactly the original.
-#[derive(Clone, Copy)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-#[repr(C)]
-struct Tempo {
-    /// The tick rate: 120 Hz when set, the original 50 Hz otherwise.
-    fast: bool,
-    /// Twelfths of a beat elapsed after the current tick.
-    phase: u8,
-    /// Twelfths of a rail unit travelled beyond `stage_ticks` (or
-    /// `transition_ticks`): the rail's exact position between whole units.
-    rail_fine: u8,
-    /// Twelfths of a beat of boosted travel beyond `extra_travel_ticks`.
-    travel_fine: u8,
-    /// The phase each explosion began at (`since`).
-    explosion_born: [u8; 6],
-    /// The actor slots filled during the current tick (`actor_rate`).
+    extra_travel_ticks: f32,
+    /// Beats one tick lasts: 1 at 50 Hz.
+    dt: f32,
+    /// Ticks a second, of which `dt` is 50 / hz beats.
+    hz: u32,
+    /// The actor slots filled this tick: they start where they belong at the
+    /// tick's end, so this tick's update leaves them alone.
     newborn: u16,
-}
-impl Tempo {
-    const NEW: Self =
-        Self { fast: false, phase: 0, rail_fine: 0, travel_fine: 0, explosion_born: [0; 6], newborn: 0 };
 }
 
 // The leading ship fields must match `Ship` byte for byte.
@@ -608,22 +631,19 @@ const _: () = {
     assert!(offset_of!(Game, score) == offset_of!(Ship, score));
     assert!(offset_of!(Game, kills) == offset_of!(Ship, kills));
     assert!(offset_of!(Game, boost_cycle) == offset_of!(Ship, boost_cycle));
-    assert!(offset_of!(Game, shield) == offset_of!(Ship, shield));
-    assert!(offset_of!(Game, bombs) == offset_of!(Ship, bombs));
-    assert!(offset_of!(Game, bomb_kills) == offset_of!(Ship, bomb_kills));
-    assert!(offset_of!(Game, lives) == offset_of!(Ship, lives));
     assert!(offset_of!(Game, shot_cooldown) == offset_of!(Ship, shot_cooldown));
     assert!(offset_of!(Game, invulnerability) == offset_of!(Ship, invulnerability));
     assert!(offset_of!(Game, hit_flash_ticks) == offset_of!(Ship, hit_flash_ticks));
     assert!(offset_of!(Game, roll_ticks) == offset_of!(Ship, roll_ticks));
     assert!(offset_of!(Game, roll_cooldown) == offset_of!(Ship, roll_cooldown));
-    assert!(offset_of!(Game, roll_direction) == offset_of!(Ship, roll_direction));
     assert!(offset_of!(Game, respawn_ticks) == offset_of!(Ship, respawn_ticks));
-    assert!(offset_of!(Game, roll_born) == offset_of!(Ship, roll_born));
-    assert!(offset_of!(Game, roll_born) + 1 == core::mem::size_of::<Ship>());
-    assert!(offset_of!(Game, mode) >= core::mem::size_of::<Ship>());
+    assert!(offset_of!(Game, shield) == offset_of!(Ship, shield));
+    assert!(offset_of!(Game, bombs) == offset_of!(Ship, bombs));
+    assert!(offset_of!(Game, bomb_kills) == offset_of!(Ship, bomb_kills));
+    assert!(offset_of!(Game, lives) == offset_of!(Ship, lives));
+    assert!(offset_of!(Game, roll_direction) == offset_of!(Ship, roll_direction));
+    assert!(offset_of!(Game, reserve) >= core::mem::size_of::<Ship>());
 };
-
 
 impl Default for Game {
     fn default() -> Self {
@@ -636,19 +656,15 @@ impl Game {
             controls: Controls::NEW,
             mode: Mode::Title,
             presentation_event: PresentationEvent::None,
-            player: Vec3 {
-                x: 0,
-                y: 0,
-                z: PLAYER_Z,
-            },
+            player: Vec3::new(0.0, 0.0, PLAYER_Z),
             flight: Flight::ZERO,
-            stage_ticks: 0,
+            stage_ticks: 0.0,
             stage_id: 0,
             stage_info: StageInfo::FIRST,
-            transition_ticks: 0,
+            transition_ticks: 0.0,
             score: 0,
-            ticks: 0,
-            menu_ticks: 0,
+            ticks: 0.0,
+            menu_ticks: 0.0,
             menu_activity: false,
             menu_music_track: crate::digital::Track::HammondRocker as u8,
             menu_soundtrack: false,
@@ -657,11 +673,13 @@ impl Game {
             shots: [Shot::EMPTY; SHOTS],
             missile_targets: [0; SHOTS],
             missile_rng: MISSILE_SEED,
-            actor_hit_flash_ticks: [0; ACTORS],
-            damage_feedback_tick: 0,
-            boost_cycle: 0,
-            extra_travel_ticks: 0,
-            tempo: Tempo::NEW,
+            actor_hit_flash_ticks: [0.0; ACTORS],
+            damage_feedback_tick: 0.0,
+            boost_cycle: 0.0,
+            extra_travel_ticks: 0.0,
+            dt: 1.0,
+            hz: 50,
+            newborn: 0,
             pickups: [Pickup::EMPTY; 4],
             explosions: [Explosion::EMPTY; 6],
             audio: [AudioEvent {
@@ -678,29 +696,28 @@ impl Game {
             bombs: 3,
             bomb_kills: 0,
             lives: 3,
-            shot_cooldown: 0,
-            invulnerability: 0,
-            hit_flash_ticks: 0,
-            roll_ticks: 0,
-            roll_cooldown: 0,
+            shot_cooldown: 0.0,
+            invulnerability: 0.0,
+            hit_flash_ticks: 0.0,
+            roll_ticks: 0.0,
+            roll_cooldown: 0.0,
             roll_direction: 0,
-            respawn_ticks: 0,
+            respawn_ticks: 0.0,
             bosses: INITIAL_BOSSES,
             boss_phase: 0,
-            boss_split_ticks: 0,
+            boss_split_ticks: 0.0,
             boss_started: false,
             boss_defeated: false,
             kills: 0,
-            roll_born: 0,
             reserve: Ship::EMPTY,
             devices: 0,
             swapped: false,
-            view: [0; 2],
+            view: [0.0; 2],
             hit_amount: 0,
             hit_dodge: false,
-            hit_at: Vec3 { x: 0, y: 0, z: 0 },
+            hit_at: Vec3::ZERO,
             ship_bank: 0,
-            aim: [0; 2],
+            aim: [0.0; 2],
             aim_turn: 0,
             start_lives: 3,
             staged: [InputSample { bits: 0, pressed: 0, ms: 0 }; 2],
@@ -718,7 +735,7 @@ impl Game {
         let before = self.controls.charge();
         self.controls.sample(input);
         // A press during cooldown must not wait in the input queue until ready.
-        if self.boost_cycle != 0 || !matches!(self.mode, Mode::Playing | Mode::Transition) {
+        if self.boost_cycle > 0.0 || !matches!(self.mode, Mode::Playing | Mode::Transition) {
             self.controls.flags &= !BOOST_PENDING;
         }
         if before < 255 && self.controls.charge() == 255
@@ -829,11 +846,11 @@ impl Game {
     /// The chase camera follows the flying ships' mean position, which
     /// simulation caches in `view` while a second player is seated.
     #[inline(always)]
-    fn view_y(&self) -> i16 {
+    fn view_y(&self) -> f32 {
         if self.coop() { self.view[1] } else { self.player.y }
     }
     #[inline(always)]
-    fn view_x(&self) -> i16 {
+    fn view_x(&self) -> f32 {
         if self.coop() { self.view[0] } else { self.player.x }
     }
     /// The reserve ship holds a seated player: the second player, or the
@@ -848,11 +865,11 @@ impl Game {
     }
     #[inline(always)]
     fn reserve_alive(&self) -> bool {
-        self.reserve_has_lives() && self.reserve.respawn_ticks == 0
+        self.reserve_has_lives() && self.reserve.respawn_ticks <= 0.0
     }
     fn ship_target(&self, select: u8) -> *const Vec3 {
         let second = self.reserve_alive()
-            && (select & 1 != 0 || self.lives == 0 || self.respawn_ticks != 0);
+            && (select & 1 != 0 || self.lives == 0 || self.respawn_ticks > 0.0);
         if second {
             &self.reserve.player
         } else {
@@ -862,11 +879,9 @@ impl Game {
     /// Bit 0: the first ship is flying within `radius` of `pos` (in X and Y);
     /// bit 1: likewise the second ship.
     #[inline(always)]
-    fn ships_near(&self, pos: Vec3, radius: u8) -> u8 {
-        {
-            ship_near(self.front(), &pos, radius as i16) as u8
-                | (self.coop() && ship_near(&self.reserve, &pos, radius as i16)) as u8 * 2
-        }
+    fn ships_near(&self, pos: Vec3, radius: f32) -> u8 {
+        ship_near(self.front(), &pos, radius) as u8
+            | (self.coop() && ship_near(&self.reserve, &pos, radius)) as u8 * 2
     }
     #[inline(always)]
     fn front(&self) -> &Ship {
@@ -876,17 +891,14 @@ impl Game {
     /// Run `action` for the first ship (bit 0 of `ships`) and, swapped into
     /// front, the second (bit 1). Every two-ship operation goes through here.
     #[inline(never)]
-    fn each_ship(&mut self, ships: u8, action: unsafe extern "C" fn(&mut Game)) {
-        {
-            // SAFETY: host actions are ordinary Rust functions.
-            if ships & 1 != 0 {
-                unsafe { action(self) };
-            }
-            if ships & 2 != 0 {
-                self.swap_seats();
-                unsafe { action(self) };
-                self.swap_seats();
-            }
+    fn each_ship(&mut self, ships: u8, action: fn(&mut Game)) {
+        if ships & 1 != 0 {
+            action(self);
+        }
+        if ships & 2 != 0 {
+            self.swap_seats();
+            action(self);
+            self.swap_seats();
         }
     }
     /// Bit 1 when a second player is seated (bit 0 is always the first).
@@ -907,16 +919,16 @@ impl Game {
         }
         if !self.reserve_alive() {
             if self.reserve_present() {
-                self.reserve.respawn_ticks = 75;
+                self.reserve.respawn_ticks = 75.0;
             }
             return if self.lives == 0 && !self.reserve_has_lives() { 2 } else { 0 };
         }
         if self.lives != 0 {
-            self.respawn_ticks = 75;
+            self.respawn_ticks = 75.0;
         }
         1
     }
-    fn update_ships(&mut self, bank: &AssetBank<'_>, fly: bool) {
+    fn update_ships(&mut self, bank: &AssetBank<'_>, fly: bool, beats: u8) {
         self.ship_bank = bank as *const AssetBank<'_> as usize;
         self.each_ship(self.seated(), if fly { fly_ship } else { settle_ship });
         // The camera frames the flying ships (their mean when both fly).
@@ -924,14 +936,14 @@ impl Game {
         if ship_flying(&self.reserve) && self.coop() {
             let second = [self.reserve.player.x, self.reserve.player.y];
             view = if ship_flying(self.front()) {
-                [(view[0] + second[0]) >> 1, (view[1] + second[1]) >> 1]
+                [(view[0] + second[0]) / 2.0, (view[1] + second[1]) / 2.0]
             } else {
                 second
             };
         }
         self.view = view;
-        // Enemy fire alternates between the flying ships each tick.
-        self.aim_turn = self.aim_turn.wrapping_add(self.beat() as u8);
+        // Enemy fire alternates between the flying ships each beat.
+        self.aim_turn = self.aim_turn.wrapping_add(beats);
         // SAFETY: `ship_target` returns one of this Game's ship positions.
         let aim = unsafe { *self.ship_target(self.aim_turn) };
         self.aim = [aim.x, aim.y];
@@ -941,10 +953,7 @@ impl Game {
     fn tick_boosts(&mut self) {
         self.each_ship(self.seated(), boost_ship);
         if self.boost_active() {
-            // Boosted beats in twelfths, carried like the rail's (`fine`).
-            let fine = self.travel_fine() + self.rate().inc;
-            self.extra_travel_ticks = self.extra_travel_ticks.wrapping_add((fine / rate::BEAT) as u16);
-            self.set_travel_fine(fine % rate::BEAT);
+            self.extra_travel_ticks = wrap_clock(self.clock_after(self.extra_travel_ticks, 1.0), self.grid());
         }
     }
     /// Clearing a boss section awards each flying player a life.
@@ -979,15 +988,11 @@ impl Game {
         }
         self.controls.now = now;
         self.controls.released_at = now;
-        self.player = Vec3 {
-            x: if self.swapped { SECOND_SHIP_X } else { 0 },
-            y: 0,
-            z: PLAYER_Z,
-        };
+        self.player = Vec3::new(if self.swapped { SECOND_SHIP_X } else { 0.0 }, 0.0, PLAYER_Z);
         self.shield = 100;
         self.bombs = 3;
         self.lives = self.start_lives;
-        self.invulnerability = 50;
+        self.invulnerability = 50.0;
     }
     /// Keep held controls and charge timing current while paused, discarding
     /// actions and tap history so gestures cannot cross the pause boundary.
@@ -1011,18 +1016,18 @@ impl Game {
         game.reset_run();
         game.stage_id = section.min(assets::SEGMENT_COUNT - 1);
         game.stage_info = assets::preview_stage_info(game.stage_id);
-        game.stage_ticks = local_distance.min(29_999) / 8;
+        game.stage_ticks = (local_distance.min(29_999) / 8) as f32;
         game.spawn_segment = game.segment_index();
-        game.invulnerability = 0;
-        if game.stage_info.boss_kind != 0 && local_distance / 8 >= game.boss_start_ticks() {
+        game.invulnerability = 0.0;
+        if game.stage_info.boss_kind != 0 && (local_distance / 8) as f32 >= game.boss_start_ticks() {
             game.boss_started = true;
-            game.bosses[0].pos.z = 680;
+            game.bosses[0].pos.z = 680.0;
         }
         game
     }
     /// Inspect a scenic bridge without replaying the preceding combat section.
     #[cfg(feature = "host-tools")]
-    pub fn preview_transition(section: u8, elapsed_ticks: u16) -> Self {
+    pub fn preview_transition(section: u8, elapsed_ticks: f32) -> Self {
         let section = section.min(assets::SEGMENT_COUNT - 2);
         let mut game = Self::new();
         game.reset_scene(Mode::Transition, section, SECTION_TICKS);
@@ -1031,7 +1036,7 @@ impl Game {
         if elapsed_ticks >= TRANSITION_TICKS {
             game.mode = Mode::Playing;
             game.stage_id += 1;
-            game.stage_ticks = 0;
+            game.stage_ticks = 0.0;
             game.stage_info = assets::preview_stage_info(game.stage_id);
             game.spawn_segment = game.segment_index();
         } else {
@@ -1041,7 +1046,7 @@ impl Game {
     }
     /// Inspect the final carrier scene, medal reveal, and settled victory sway.
     #[cfg(feature = "host-tools")]
-    pub fn preview_victory(elapsed_ticks: u16) -> Self {
+    pub fn preview_victory(elapsed_ticks: f32) -> Self {
         let mut game = Self::new();
         game.reset_scene(Mode::Victory, assets::SEGMENT_COUNT - 1, SECTION_TICKS);
         game.stage_id = assets::SEGMENT_COUNT - 1;
@@ -1054,7 +1059,7 @@ impl Game {
         game.lives = 2;
         game.boss_started = true;
         game.boss_defeated = true;
-        game.bosses[0].pos.z = 680;
+        game.bosses[0].pos.z = 680.0;
         game.bosses[0].left = 0;
         game.bosses[0].right = 0;
         game.bosses[0].core = 0;
@@ -1065,7 +1070,7 @@ impl Game {
     pub fn simulation_profile(&self) -> u8 {
         if self.mode == Mode::Playing
             || (self.mode == Mode::Attract
-                && self.menu_ticks < ATTRACT_TICKS - 1
+                && self.menu_ticks < ATTRACT_TICKS - self.dt
                 && !self.menu_activity
                 && self.controls.bits == 0)
         {
@@ -1079,52 +1084,34 @@ impl Game {
         self.mode
     }
     #[inline(always)]
-    pub fn victory_ticks(&self) -> u16 {
+    pub fn victory_ticks(&self) -> f32 {
         if self.mode == Mode::Victory {
             self.menu_ticks
         } else {
-            0
+            0.0
         }
     }
+    /// The animation clock, in beats.
     #[inline(always)]
-    pub fn animation_ticks(&self) -> u16 {
+    pub fn animation_ticks(&self) -> f32 {
         self.ticks
     }
-    /// Continuous forward-motion clock for dust, independent of combat timing.
+    /// Continuous forward-motion clock for dust, in beats, independent of
+    /// combat timing: the animation clock plus boosted travel.
     #[inline(always)]
-    pub fn travel_ticks(&self) -> u16 {
-        self.ticks.wrapping_add(self.extra_travel_ticks)
+    pub fn travel_time(&self) -> f32 {
+        (self.ticks + self.extra_travel_ticks) % CLOCK_PERIOD
     }
-    /// The scene camera's height (`scene_camera_y`), its title and tour bob
-    /// following the beat's phase between whole ticks (`wave`).
+    /// The scene camera's height.
     #[inline(always)]
-    fn camera_y(&self) -> i16 {
-        if self.fast() && matches!(self.mode, Mode::Title | Mode::Attract) {
-            let base = if self.mode == Mode::Title { 0 } else { 40 };
-            return base + (self.wave(2) >> 6);
-        }
+    fn camera_y(&self) -> f32 {
         scene_camera_y(self.mode, self.view_y(), self.ticks)
     }
-    /// `sin8(ticks >> shift)`, one step every `1 << shift` beats; at 120 Hz
-    /// blended toward the next step by the time elapsed within it, so the
-    /// title's drift and bob move on every tick.
+    /// The title's drift and bob: `sin` of the clock at one 256th of a turn
+    /// every `1 << shift` beats, scaled to ±256.
     #[inline(always)]
-    fn wave(&self, shift: u32) -> i16 {
-        let i = (self.ticks >> shift) as u8;
-        let a = crate::math::sin8(i);
-        if !self.fast() {
-            return a;
-        }
-        let period = (rate::BEAT as i32) << shift;
-        let elapsed = (self.ticks as i32 & ((1 << shift) - 1)) * rate::BEAT as i32 + self.phase() as i32;
-        let b = crate::math::sin8(i.wrapping_add(1));
-        a + ((b - a) as i32 * elapsed / period) as i16
-    }
-    /// `travel_ticks` and the twelfths of a beat beyond it, so the dust moves
-    /// on every tick. The remainder is always zero at 50 Hz.
-    pub fn travel_time(&self) -> (u16, u8) {
-        let fine = self.phase() + self.travel_fine();
-        (self.travel_ticks().wrapping_add((fine / rate::BEAT) as u16), fine % rate::BEAT)
+    fn wave(&self, shift: u32) -> f32 {
+        crate::math::sin256(self.ticks / (1u32 << shift) as f32)
     }
     /// The world travels at boost speed while either ship is boosting.
     #[inline(always)]
@@ -1136,165 +1123,64 @@ impl Game {
     fn ship_boost(&self) -> bool {
         self.controls.flags & BOOST_ACTIVE != 0
     }
-    /// Run the simulation at 50 ticks a second (the original: every tick is
-    /// one 20 ms beat) or at 120 (twelve ticks are five beats; `rate`).
+    /// Run the simulation at `hz` ticks a second: 50 is the original, one
+    /// 20 ms beat a tick; 120 lasts 5/12 of a beat a tick.
     pub fn set_tick_hz(&mut self, hz: u32) {
-        assert!(hz == 50 || hz == 120, "the simulation ticks at 50 or 120 Hz");
-        {
-            self.tempo = Tempo { fast: hz == 120, ..Tempo::NEW };
-        }
+        assert!(hz > 0, "the simulation needs a tick rate");
+        self.dt = 50.0 / hz as f32;
+        self.hz = hz;
     }
     #[inline(always)]
     pub fn tick_hz(&self) -> u32 {
-        if self.fast() { 120 } else { 50 }
+        self.hz
     }
-    /// Whether the game ticks at 120 Hz. Never on the C64, where this is a
-    /// constant so every fractional term folds away.
+    /// The exact length of a tick in beats, for the clocks' grid.
     #[inline(always)]
-    fn fast(&self) -> bool {
-        self.tempo.fast
+    fn grid(&self) -> f64 {
+        50.0 / f64::from(self.hz)
     }
-    /// Twelfths of a beat elapsed after the current tick (always 0 at 50 Hz).
+    /// A timer (beats) counted down by one tick: it stays on the tick grid
+    /// and lands on zero within a thousandth of a beat.
     #[inline(always)]
-    fn phase(&self) -> u8 {
-        self.tempo.phase
+    fn count_down(&self, t: f32) -> f32 {
+        let next = advance_clock(t, -self.dt, self.grid());
+        if next <= 1e-3 { 0.0 } else { next }
     }
-    /// The current tick's place in the beat: the phase before it is one
-    /// tick's length before the phase after it.
+    /// A clock advanced by one tick at `speed` times its rate.
     #[inline(always)]
-    fn rate(&self) -> Rate {
-        if self.fast() {
-            Rate { pre: (self.phase() + rate::BEAT - rate::FAST_INC) % rate::BEAT, inc: rate::FAST_INC }
-        } else {
-            Rate::WHOLE
-        }
+    fn clock_after(&self, clock: f32, speed: f32) -> f32 {
+        advance_clock(clock, self.dt * speed, self.grid())
     }
-    /// Whether a beat completes during the current tick: timers, ages and
-    /// fire gates advance only then.
+    /// Beats one tick lasts.
     #[inline(always)]
-    fn beat(&self) -> bool {
-        self.rate().beat()
-    }
-    /// The current tick's share of a per-beat step.
-    #[inline(always)]
-    fn st(&self, v: i16) -> i16 {
-        self.rate().step(v)
-    }
-    #[inline(always)]
-    fn advance_phase(&mut self) {
-        {
-            self.tempo.phase = (self.tempo.phase + self.rate().inc) % rate::BEAT;
-        }
-    }
-    /// Twelfths of a beat from `born` (the phase recorded when an effect
-    /// began) to now, beyond the whole beats its timer has counted: negative
-    /// until the beat it began in completes. Always zero at 50 Hz.
-    #[inline(always)]
-    fn since(&self, born: u8) -> i16 {
-        self.phase() as i16 - born as i16
-    }
-    /// The share of `per_beat` (a change a beat) covered since `born`
-    /// beyond the whole beats counted: what interpolates an effect between
-    /// beats. Always zero at 50 Hz.
-    #[inline(always)]
-    fn tween(&self, per_beat: i16, born: u8) -> i16 {
-        (self.since(born) * per_beat).div_euclid(rate::BEAT as i16)
-    }
-    /// The rail's remainder (`Tempo::rail_fine`); always zero at 50 Hz.
-    #[inline(always)]
-    fn rail_fine(&self) -> u8 {
-        self.tempo.rail_fine
-    }
-    #[inline(always)]
-    fn set_rail_fine(&mut self, _v: u8) {
-        {
-            self.tempo.rail_fine = _v;
-        }
-    }
-    /// The dust clock's remainder (`Tempo::travel_fine`); always zero at 50 Hz.
-    #[inline(always)]
-    fn travel_fine(&self) -> u8 {
-        self.tempo.travel_fine
-    }
-    #[inline(always)]
-    fn set_travel_fine(&mut self, _v: u8) {
-        {
-            self.tempo.travel_fine = _v;
-        }
-    }
-    /// The rate an actor moves at this tick. A newborn spawned on this beat
-    /// tick (`tick` spawns only on beats) takes its spawn beat's whole step,
-    /// as at 50 Hz, plus the rest of the tick.
-    #[inline(always)]
-    fn actor_rate(&self, _slot: usize) -> Rate {
-        if self.tempo.newborn & (1 << _slot) != 0 {
-            debug_assert!(self.beat());
-            return Rate { pre: 0, inc: rate::BEAT + self.phase() };
-        }
-        self.rate()
-    }
-    #[inline(always)]
-    fn mark_newborn(&mut self, _slot: usize) {
-        {
-            self.tempo.newborn |= 1 << _slot;
-        }
-    }
-    #[inline(always)]
-    fn clear_newborn(&mut self) {
-        {
-            self.tempo.newborn = 0;
-        }
+    pub fn tick_beats(&self) -> f32 {
+        self.dt
     }
     /// Rail units a beat: two while boosting.
     #[inline(always)]
-    fn rail_speed(&self) -> u8 {
-        1 + self.boost_active() as u8
+    fn rail_speed(&self) -> f32 {
+        1.0 + self.boost_active() as u8 as f32
     }
-    /// The rail's travel during the current tick at `speed` units a beat,
-    /// from its exact position: whole units and the twelfths left over. At
-    /// 50 Hz the remainder is always zero.
+    /// Advance a rail clock by the current tick's travel, stopping at `end`.
     #[inline(always)]
-    fn rail_ahead(&self, speed: u8) -> (u16, u8) {
-        let fine = self.rail_fine() + self.rate().inc * speed;
-        ((fine / rate::BEAT) as u16, fine % rate::BEAT)
+    fn advance_rail(&self, clock: f32, end: f32) -> f32 {
+        self.clock_after(clock, self.rail_speed()).min(end)
     }
-    /// Advance a rail clock by the current tick's travel, stopping at `end`
-    /// (where the remainder is dropped).
+    /// World units the scene approaches a beat.
     #[inline(always)]
-    fn advance_rail(&mut self, clock: u16, speed: u8, end: u16) -> u16 {
-        let (step, fine) = self.rail_ahead(speed);
-        let next = (clock + step).min(end);
-        self.set_rail_fine(if next == end { 0 } else { fine });
-        next
-    }
-    /// Twelfths of a rail unit travelled beyond `scenery_ticks`, so scenery
-    /// scrolls every tick: the rail's own remainder, which stands still
-    /// whenever the rail does. Always zero at 50 Hz.
-    pub fn rail_fraction(&self) -> u8 {
-        self.rail_fine()
-    }
-    /// `stage_ticks` as it stood when the beat completing in this tick
-    /// completed: the rail position the 50 Hz game would have on this beat.
-    /// Only meaningful on a beat tick; equal to `stage_ticks` at 50 Hz.
-    #[inline(always)]
-    fn beat_rail(&self) -> u16 {
-        let since = self.phase() as u16 * self.rail_speed() as u16;
-        (self.stage_ticks * rate::BEAT as u16 + self.rail_fine() as u16).saturating_sub(since) / rate::BEAT as u16
-    }
-    #[inline(always)]
-    fn forward_speed(&self) -> i16 {
-        SPEED + if self.boost_active() { SPEED } else { 0 }
+    fn forward_speed(&self) -> f32 {
+        SPEED * self.rail_speed()
     }
     // Resident: shared by all SIM tails without enlarging their common prefix.
     #[inline(never)]
     fn tick_boost(&mut self) {
         if !matches!(self.mode, Mode::Playing | Mode::Transition) {
-            self.boost_cycle = 0;
+            self.boost_cycle = 0.0;
             self.controls.flags &= !(BOOST_PENDING | BOOST_ACTIVE);
             return;
         }
-        self.boost_cycle = self.boost_cycle.saturating_sub(self.beat() as u16);
-        if self.controls.flags & BOOST_PENDING != 0 && self.boost_cycle == 0 {
+        self.boost_cycle = self.count_down(self.boost_cycle);
+        if self.controls.flags & BOOST_PENDING != 0 && self.boost_cycle <= 0.0 {
             self.boost_cycle = BOOST_TICKS + BOOST_COOLDOWN_TICKS;
             self.sound_player(Effect::Roll);
         }
@@ -1307,9 +1193,9 @@ impl Game {
     #[inline(never)]
     fn boost_gauge(&self) -> u8 {
         if self.ship_boost() {
-            ((self.boost_cycle - BOOST_COOLDOWN_TICKS) * 255 / BOOST_TICKS) as u8
+            ((self.boost_cycle - BOOST_COOLDOWN_TICKS) * 255.0 / BOOST_TICKS) as u8
         } else {
-            ((BOOST_COOLDOWN_TICKS - self.boost_cycle) * 255 / BOOST_COOLDOWN_TICKS) as u8
+            ((BOOST_COOLDOWN_TICKS - self.boost_cycle) * 255.0 / BOOST_COOLDOWN_TICKS) as u8
         }
     }
     #[inline(never)]
@@ -1319,7 +1205,7 @@ impl Game {
     /// Progress for native monitor publication before the presentation overlay loads.
     #[inline(always)]
     pub fn local_distance(&self) -> u16 {
-        self.stage_ticks * 8
+        (self.stage_ticks * 8.0) as u16
     }
     #[inline(always)]
     pub fn stage_info(&self) -> StageInfo {
@@ -1328,7 +1214,7 @@ impl Game {
     /// One authored flat plane per enabled level, expressed in camera space.
     /// Orbital crossings and the ascent move their scenery away from this plane.
     #[inline(always)]
-    pub fn shadow_ground_y(&self) -> Option<i16> {
+    pub fn shadow_ground_y(&self) -> Option<f32> {
         if SHADOW_LEVELS[(self.stage_id / 8) as usize] & (1 << (self.stage_id & 7)) == 0
             || (self.mode == Mode::Transition
                 && (self.stage_info.bridge_profile == 3
@@ -1337,7 +1223,7 @@ impl Game {
         {
             None
         } else {
-            Some(-105 - self.camera_y())
+            Some(-105.0 - self.camera_y())
         }
     }
     /// Black separates shadows from the Space Carrier's gray flight deck.
@@ -1359,21 +1245,21 @@ impl Game {
     }
     /// Outgoing section and traveled rail units; the incoming checkpoint opens on exit.
     #[inline(never)]
-    pub fn transition_progress(&self) -> Option<(u8, u16)> {
+    pub fn transition_progress(&self) -> Option<(u8, f32)> {
         if self.mode == Mode::Transition {
             Some((self.segment_index(), self.transition_ticks))
         } else {
             None
         }
     }
-    /// Local scenery clock. The scenery overlay supplies the repeating world
-    /// phase, avoiding an overflowing absolute campaign clock.
+    /// Local scenery clock in rail units. The scenery supplies the repeating
+    /// world phase.
     #[inline(never)]
-    pub fn scenery_ticks(&self) -> u16 {
+    pub fn scenery_ticks(&self) -> f32 {
         self.stage_ticks + self.transition_ticks
     }
     #[inline(never)]
-    pub fn scenery_camera_y(&self) -> i16 {
+    pub fn scenery_camera_y(&self) -> f32 {
         self.camera_y()
     }
     /// Sky color follows the active mission section in every camera mode.
@@ -1530,17 +1416,16 @@ impl Game {
     }
     /// Sample the source's screen side at onset; the IRQ keeps its assigned chip.
     #[inline(always)]
-    fn sound_at(&mut self, effect: Effect, x: i16, z: i16) {
+    fn sound_at(&mut self, effect: Effect, x: f32, z: f32) {
         self.sound(effect, crate::audio::spatial_pan(x, z));
     }
-    // Resident leaf shared by all simulation profiles (and coop.S).
     #[inline(never)]
-    extern "C" fn sound_player(&mut self, effect: Effect) {
-        // The ship and its muzzle (Z=180/198) share the same integer-X
-        // center band, [-9,9]. Player movement changes X/Y only.
+    fn sound_player(&mut self, effect: Effect) {
+        // The ship and its muzzle (Z=180/198) share the same center band,
+        // |x| < 10. Player movement changes X/Y only.
         let x = self.player.x;
-        let pan = if x.wrapping_add(9) as u16 <= 18 { 0 }
-                  else if x < 0 { -100 } else { 100 };
+        let pan = if x.abs() < 10.0 { 0 }
+                  else if x < 0.0 { -100 } else { 100 };
         self.sound(effect, pan);
     }
     #[inline(always)]
@@ -1552,16 +1437,16 @@ impl Game {
         let seed = self
             .encounter_seed
             .wrapping_add((clock as u8 ^ (clock >> 8) as u8) | 1);
-        self.reset_scene(Mode::Playing, 0, 0);
+        self.reset_scene(Mode::Playing, 0, 0.0);
         self.encounter_seed = seed;
-        self.invulnerability = 50;
+        self.invulnerability = 50.0;
         // Every run starts with the starting device alone: whichever device
         // pressed fire in the menu takes the first seat (`sample_devices`),
         // so co-op seats are chosen afresh on each restart; others may join.
         self.devices &= 15;
     }
     #[inline(never)]
-    fn reset_scene(&mut self, mode: Mode, stage_id: u8, stage_ticks: u16) {
+    fn reset_scene(&mut self, mode: Mode, stage_id: u8, stage_ticks: f32) {
         let bits = self.controls.bits;
         let now = self.controls.now;
         let menu_music_track = self.menu_music_track;
@@ -1580,7 +1465,6 @@ impl Game {
         self.presentation_event = PresentationEvent::Reset;
         self.mode = mode;
         self.stage_ticks = stage_ticks;
-        self.set_rail_fine(0);
         self.stage_id = stage_id;
         #[cfg(any(test, feature = "host-tools"))]
         {
@@ -1593,12 +1477,13 @@ impl Game {
     }
     #[inline(always)]
     fn reset_in_place(&mut self) {
-        // A bulk clear is much smaller on the 6510 than constructing and copying
-        // the complete value. Every field is an integer, bool, or fieldless enum.
-        // Restore every enum using raw writes before accessing the value again;
-        // this does not depend on an enum's unspecified physical representation.
-        // The tick rate and its phase belong to the platform, not to a run.
-        let (fast, phase) = (self.tempo.fast, self.tempo.phase);
+        // Every field is an integer, float, bool, or fieldless enum, so a
+        // bulk clear is a valid start; restore the enums with raw writes
+        // before accessing the value again. The tick length belongs to the
+        // platform, not to a run.
+        let (dt, hz) = (self.dt, self.hz);
+        // SAFETY: all-zero bytes are a valid value for every integer, float
+        // and bool field; the enum fields are written before any read.
         unsafe {
             let game = self as *mut Self;
             core::ptr::write_bytes(game.cast::<u8>(), 0, core::mem::size_of::<Self>());
@@ -1612,9 +1497,8 @@ impl Game {
                 });
             }
         }
-        {
-            self.tempo = Tempo { fast, phase, ..Tempo::NEW };
-        }
+        self.dt = dt;
+        self.hz = hz;
         self.player.z = PLAYER_Z;
         self.menu_music_track = crate::digital::Track::HammondRocker as u8;
         self.shield = 100;
@@ -1627,14 +1511,13 @@ impl Game {
     }
     /// Prepare damage feedback once after simulation catch-up, before drawing
     /// a frame. Render methods remain read-only so repeated captures agree.
-    /// Each phase gets ten 20 ms ticks from its first rendered frame; catch-up
+    /// Each phase gets ten beats from its first rendered frame; catch-up
     /// may extend a phase, but cannot skip white or the normal-color recovery.
     #[inline(never)]
     pub fn prepare_damage_feedback_frame(&mut self) {
-        let elapsed = self
-            .ticks
-            .wrapping_sub(self.damage_feedback_tick)
-            .min(ENEMY_HIT_FLASH_TICKS as u16) as u8;
+        let elapsed = (self.ticks - self.damage_feedback_tick)
+            .rem_euclid(CLOCK_PERIOD)
+            .min(ENEMY_HIT_FLASH_TICKS);
         self.damage_feedback_tick = self.ticks;
         for flash in &mut self.actor_hit_flash_ticks {
             advance_enemy_hit_flash(flash, elapsed);
@@ -1648,44 +1531,43 @@ impl Game {
         let previous = self.actors[index].hp;
         let hp = previous.saturating_sub(damage);
         self.actors[index].hp = hp;
-        if hp < previous && self.actor_hit_flash_ticks[index] == 0 {
+        if hp < previous && self.actor_hit_flash_ticks[index] <= 0.0 {
             self.actor_hit_flash_ticks[index] = ENEMY_HIT_FLASH_PENDING;
         }
         hp
     }
-    /// One 20 ms simulation step. Feed every captured input sample first.
-    /// `bank` must belong to `segment_index()` before this step. If the step
-    /// changes stages, select the new bank and call `bind_stage` with its checked
-    /// segment before querying stage metadata, rendering, or taking another step.
+    /// One simulation step of `tick_beats()` beats. Feed every captured input
+    /// sample first. `bank` must belong to `segment_index()` before this step.
+    /// If the step changes stages, select the new bank and call `bind_stage`
+    /// with its checked segment before querying stage metadata, rendering, or
+    /// taking another step.
     #[inline(never)]
     pub fn tick(&mut self, segment: &Segment<'_>, bank: &AssetBank<'_>) {
         self.bind_stage(segment);
-        self.advance_phase();
         self.tick_boosts();
-        self.ticks = self.ticks.wrapping_add(self.beat() as u16);
+        self.ticks = wrap_clock(self.clock_after(self.ticks, 1.0), self.grid());
+        let beats = self.clock_beats().count() as u8;
         if self.simulation_profile() == 7 {
-            self.tick_nonplaying(bank);
+            self.tick_nonplaying(bank, beats);
             return;
         }
         if self.mode == Mode::Playing {
-            let boundary = SECTION_TICKS;
-            let next = (self.stage_ticks + self.rail_ahead(self.rail_speed()).0).min(boundary);
-            if next == boundary
+            let next = self.advance_rail(self.stage_ticks, SECTION_TICKS);
+            if next >= SECTION_TICKS
                 && self.stage_id + 1 < assets::SEGMENT_COUNT
                 && (self.stage_info.boss_kind == 0 || self.boss_defeated)
             {
                 // Retire outgoing hazards before handling this tick's live
                 // controls. Player projectiles and gestures remain intact.
-                self.stage_ticks = next;
-                self.set_rail_fine(0);
+                self.stage_ticks = SECTION_TICKS;
                 self.mode = Mode::Transition;
-                self.transition_ticks = 0;
+                self.transition_ticks = 0.0;
                 if self.stage_info.boss_kind != 0 {
                     self.award_lives();
                 }
                 self.actors = [Actor::EMPTY; ACTORS];
-                self.actor_hit_flash_ticks = [0; ACTORS];
-                self.bosses[0].flash = 0;
+                self.actor_hit_flash_ticks = [0.0; ACTORS];
+                self.bosses[0].flash = 0.0;
                 self.damage_feedback_tick = self.ticks;
                 self.missile_targets = [0; SHOTS];
                 self.pickups = [Pickup::EMPTY; 4];
@@ -1694,68 +1576,68 @@ impl Game {
                         *shot = Shot::EMPTY;
                     }
                 }
-                self.update_ships(bank, true);
+                self.update_ships(bank, true, beats);
                 self.update_shots(bank);
                 self.update_explosions();
                 return;
             }
         } else {
-            self.menu_ticks += self.beat() as u16;
+            self.menu_ticks = self.clock_after(self.menu_ticks, 1.0);
         }
-        let splitting = self.boss_split_ticks != 0;
-        self.update_ships(bank, self.mode == Mode::Playing);
-        if self.boss_split_ticks != 0 {
+        let splitting = self.boss_split_ticks > 0.0;
+        self.update_ships(bank, self.mode == Mode::Playing, beats);
+        if self.boss_split_ticks > 0.0 {
             if splitting { self.advance_boss_split(); }
             self.update_explosions();
             return;
         }
-        self.stage_ticks = self.advance_rail(self.stage_ticks, self.rail_speed(), SECTION_TICKS);
+        self.stage_ticks = self.advance_rail(self.stage_ticks, SECTION_TICKS);
         let section = self.segment_index();
         if self.spawn_segment != section {
             self.spawn_segment = section;
             self.spawn_cursor = 0;
             self.repeat_spawn_cursor = 0;
         }
-        // Encounters spawn on the beat, at the rail position of the beat's
-        // end, as at 50 Hz: the newborn's first step (`update_actors_with`)
-        // relies on it.
-        if segment.index() == section && bank.level() == section && self.beat() {
+        if segment.index() == section && bank.level() == section {
             self.spawn_encounters(segment, bank);
         }
-        {
-            self.update_actors(bank);
-            self.update_boss();
-        }
+        self.update_actors(bank);
+        self.update_boss();
         self.update_shots(bank);
         self.update_pickups();
         self.update_explosions();
         if self.mode == Mode::Playing
             && self.stage_id == assets::SEGMENT_COUNT - 1
-            && self.stage_ticks == SECTION_TICKS
+            && self.stage_ticks >= SECTION_TICKS
             && self.boss_defeated
         {
             self.mode = Mode::Victory;
-            self.boost_cycle = 0;
+            self.boost_cycle = 0.0;
             self.controls.flags &= !BOOST_ACTIVE;
             self.menu_music_track = crate::digital::Track::GalacticDash as u8;
-            self.menu_ticks = 0;
+            self.menu_ticks = 0.0;
             self.shots = [Shot::EMPTY; SHOTS];
             self.missile_targets = [0; SHOTS];
             self.sound(Effect::Pickup, 0);
         }
     }
+    /// The whole beats of the animation clock this tick crossed.
+    #[inline(always)]
+    fn clock_beats(&self) -> core::ops::RangeInclusive<i32> {
+        beats_crossed(self.ticks - self.dt, self.ticks)
+    }
     #[inline(never)]
-    fn tick_nonplaying(&mut self, bank: &AssetBank<'_>) {
+    fn tick_nonplaying(&mut self, bank: &AssetBank<'_>, beats: u8) {
         match self.mode {
             Mode::Title => {
                 if self.controls.flags & START_PENDING != 0 {
                     self.reset_run();
                 } else if self.menu_activity || self.controls.bits != 0 {
-                    self.menu_ticks = 0;
+                    self.menu_ticks = 0.0;
                 } else {
-                    self.menu_ticks += self.beat() as u16;
-                    if self.menu_ticks == ATTRACT_TICKS {
-                        self.reset_scene(Mode::Attract, 0, 0);
+                    self.menu_ticks = self.clock_after(self.menu_ticks, 1.0);
+                    if self.menu_ticks >= ATTRACT_TICKS - 1e-3 {
+                        self.reset_scene(Mode::Attract, 0, 0.0);
                     }
                 }
                 self.menu_activity = false;
@@ -1766,11 +1648,11 @@ impl Game {
                 if self.menu_activity || self.controls.bits != 0 {
                     // Consume the wake-up gesture. A held button remains held
                     // on the title, so only a fresh fire edge starts a run.
-                    self.reset_scene(Mode::Title, 0, 0);
+                    self.reset_scene(Mode::Title, 0, 0.0);
                     return;
                 }
-                self.menu_ticks += self.beat() as u16;
-                if self.menu_ticks == ATTRACT_TICKS {
+                self.menu_ticks = self.clock_after(self.menu_ticks, 1.0);
+                if self.menu_ticks >= ATTRACT_TICKS - 1e-3 {
                     let next = match self.stage_id {
                         0 => 1,
                         1 => 6,
@@ -1781,21 +1663,21 @@ impl Game {
                         _ => assets::SEGMENT_COUNT,
                     };
                     if next < assets::SEGMENT_COUNT {
-                        self.reset_scene(Mode::Attract, next, 0);
+                        self.reset_scene(Mode::Attract, next, 0.0);
                     } else {
-                        self.reset_scene(Mode::Title, 0, 0);
+                        self.reset_scene(Mode::Title, 0, 0.0);
                     }
                     return;
                 }
-                self.stage_ticks = self.advance_rail(self.stage_ticks, 1, u16::MAX);
+                self.stage_ticks = self.clock_after(self.stage_ticks, 1.0);
             }
             Mode::Victory | Mode::GameOver => {
                 self.tick_terminal();
             }
             Mode::Respawning => {
                 self.update_explosions();
-                self.respawn_ticks = self.respawn_ticks.saturating_sub(self.beat() as u8);
-                if self.respawn_ticks == 0 {
+                self.respawn_ticks = self.count_down(self.respawn_ticks);
+                if self.respawn_ticks <= 0.0 {
                     self.respawn();
                 }
                 // Neither seat's gestures survive the wait.
@@ -1804,15 +1686,15 @@ impl Game {
                 return;
             }
             Mode::Transition => {
-                self.update_ships(bank, true);
+                self.update_ships(bank, true, beats);
                 self.update_shots(bank);
                 self.update_explosions();
-                self.transition_ticks = self.advance_rail(self.transition_ticks, self.rail_speed(), TRANSITION_TICKS);
-                if self.transition_ticks == TRANSITION_TICKS {
-                    self.transition_ticks = 0;
+                self.transition_ticks = self.advance_rail(self.transition_ticks, TRANSITION_TICKS);
+                if self.transition_ticks >= TRANSITION_TICKS {
+                    self.transition_ticks = 0.0;
                     self.mode = Mode::Playing;
                     self.stage_id += 1;
-                    self.stage_ticks = 0;
+                    self.stage_ticks = 0.0;
                     #[cfg(any(test, feature = "host-tools"))]
                     {
                         self.stage_info = assets::preview_stage_info(self.stage_id);
@@ -1821,7 +1703,7 @@ impl Game {
                     self.spawn_cursor = 0;
                     self.repeat_spawn_cursor = 0;
                     self.boss_started = false;
-                    self.bosses[0].flash = 0;
+                    self.bosses[0].flash = 0.0;
                     self.damage_feedback_tick = self.ticks;
                     self.boss_defeated = false;
                     self.reset_bosses();
@@ -1836,10 +1718,10 @@ impl Game {
         if self.mode == Mode::Victory && self.menu_ticks < crate::victory::REVEAL_TICKS {
             // Consume every reveal gesture, including the tick that reaches the
             // result screen. A held fire button cannot skip or restart it.
-            self.menu_ticks += self.beat() as u16;
+            self.menu_ticks = self.clock_after(self.menu_ticks, 1.0).min(crate::victory::REVEAL_TICKS);
         } else if self.controls.flags & START_PENDING != 0 {
             if self.mode == Mode::Victory {
-                self.reset_scene(Mode::Title, 0, 0);
+                self.reset_scene(Mode::Title, 0, 0.0);
             } else {
                 self.reset_run();
             }
@@ -1847,32 +1729,31 @@ impl Game {
         self.controls.clear_pending();
     }
     #[inline(never)]
-    #[allow(improper_ctypes_definitions)]
-    extern "C" fn update_player_controls(&mut self, bank: &AssetBank<'_>) {
+    fn update_player_controls(&mut self, bank: &AssetBank<'_>) {
         // Timers count beats; steering and fresh presses act on every tick.
-        let beat = self.beat() as u8;
-        self.invulnerability = self.invulnerability.saturating_sub(beat);
-        self.hit_flash_ticks = self.hit_flash_ticks.saturating_sub(beat);
-        self.roll_ticks = self.roll_ticks.saturating_sub(beat);
-        self.roll_cooldown = self.roll_cooldown.saturating_sub(beat);
-        self.shot_cooldown = self.shot_cooldown.saturating_sub(beat);
-        if self.controls.roll_pending != 0 && self.roll_cooldown == 0 {
+        let dt = self.dt;
+        self.invulnerability = self.count_down(self.invulnerability);
+        self.hit_flash_ticks = self.count_down(self.hit_flash_ticks);
+        self.roll_ticks = self.count_down(self.roll_ticks);
+        self.roll_cooldown = self.count_down(self.roll_cooldown);
+        // Held fire repeats every five beats exactly: the tick that ends the
+        // cooldown keeps the part of the tick it overshot by for the next
+        // shot; a cooldown that ran out earlier holds at zero.
+        self.shot_cooldown = if self.shot_cooldown > 1e-3 { self.shot_cooldown - dt } else { 0.0 };
+        if self.controls.roll_pending != 0 && self.roll_cooldown <= 0.0 {
             self.roll_direction = self.controls.roll_pending;
             self.roll_ticks = ROLL_TICKS;
-            if self.fast() {
-                self.roll_born = self.phase();
-            }
-            self.roll_cooldown = 50;
+            self.roll_cooldown = 50.0;
             self.sound_player(Effect::Roll);
         }
         self.move_player();
-        if self.boss_split_ticks != 0 { return; }
+        if self.boss_split_ticks > 0.0 { return; }
         if self.controls.flags & SHOT_PENDING != 0 {
             self.fire_player(self.controls.shot_charge);
-            self.shot_cooldown = 5;
-        } else if self.controls.bits & FIRE != 0 && self.shot_cooldown == 0 {
+            self.shot_cooldown = 5.0;
+        } else if self.controls.bits & FIRE != 0 && self.shot_cooldown <= 1e-3 {
             self.fire_player(0);
-            self.shot_cooldown = 5;
+            self.shot_cooldown += 5.0;
         }
         if self.controls.flags & BOMB_PENDING != 0 && self.bombs > 0 {
             self.bomb(bank);
@@ -1880,29 +1761,24 @@ impl Game {
     }
     /// The assisted flight model (flight.rs): the stick commands a velocity,
     /// the barrel roll adds a sideways push while it spins, and the hull banks
-    /// and pitches with the manoeuvre. Resident: called from the SIM image.
+    /// and pitches with the manoeuvre.
     #[inline(never)]
     fn move_player(&mut self) {
-        let push = if self.roll_ticks > 0 {
+        let push = if self.roll_ticks > 0.0 {
             self.roll_direction
         } else {
             0
         };
         let bits = (self.controls.bits & !BOOST) | if self.ship_boost() { BOOST } else { 0 };
-        let rate = self.rate();
-        flight::step(&mut self.player, &mut self.flight, bits, push, rate);
+        flight::step(&mut self.player, &mut self.flight, bits, push, self.dt * BEAT_SECONDS);
     }
     #[inline(never)]
     fn fire_player(&mut self, charge: u8) {
         let damage = 1 + (charge as u16 * 3 / 255) as u8;
         self.add_shot(Shot {
-            pos: Vec3 {
-                x: self.player.x,
-                y: self.player.y,
-                z: PLAYER_Z + 18,
-            },
-            dx: 0,
-            dy: 0,
+            pos: Vec3::new(self.player.x, self.player.y, PLAYER_Z + 18.0),
+            dx: 0.0,
+            dy: 0.0,
             damage,
             kind: if charge == 255 { 3 } else { 1 },
         });
@@ -1931,7 +1807,7 @@ impl Game {
                     3
                 };
                 let mut farthest = 0;
-                let mut z = i16::MIN;
+                let mut z = f32::MIN;
                 for (i, s) in self.shots.iter().enumerate() {
                     if s.kind == kind && s.pos.z > z {
                         farthest = i;
@@ -1955,7 +1831,7 @@ impl Game {
     }
     #[inline(never)]
     fn enemy_attack(&mut self, position: Vec3, pattern: u8) {
-        let dz = (position.z - PLAYER_Z).max(32);
+        let dz = (position.z - PLAYER_Z).max(32.0);
         // In co-op, successive ticks aim at alternate live ships.
         let [x, y] = self.aim;
         let dx = enemy_velocity(x, position.x, dz);
@@ -1963,7 +1839,7 @@ impl Game {
         // Enemy shots only use empty slots. Fill those slots in one pass,
         // retaining center/left/right priority when a fan only partly fits.
         let mut remaining = if pattern == 2 { 3u8 } else { 1 };
-        let mut spread = 0i8;
+        let mut spread = 0.0f32;
         for index in 0u8..SHOTS as u8 {
             if self.shots[index as usize].kind != 0 {
                 continue;
@@ -1971,7 +1847,7 @@ impl Game {
             self.set_missile_lock(index as usize, 0);
             self.shots[index as usize] = Shot {
                 pos: position,
-                dx: (dx + spread).clamp(-8, 8),
+                dx: (dx + spread).clamp(-8.0, 8.0),
                 dy,
                 damage: 6,
                 kind: 2,
@@ -1980,20 +1856,20 @@ impl Game {
             if remaining == 0 {
                 break;
             }
-            spread = if remaining == 2 { -2 } else { 2 };
+            spread = if remaining == 2 { -2.0 } else { 2.0 };
         }
         self.sound_at(Effect::EnemyFire, position.x, position.z);
     }
     #[inline(never)]
     fn spawn_encounters(&mut self, segment: &Segment<'_>, bank: &AssetBank<'_>) {
-        let local = self.beat_rail() * 8;
+        let local = self.stage_ticks * 8.0;
         loop {
             let original = segment.spawn_distance(self.spawn_cursor, 0);
             let repeat = segment.spawn_distance(self.repeat_spawn_cursor, ENEMY_REPEAT_DISTANCE);
             // Original records win ties, including a delayed segment handoff.
             let repeated = repeat < original;
             let distance = if repeated { repeat } else { original };
-            if distance > local {
+            if distance as f32 > local {
                 break;
             }
             let token = if repeated {
@@ -2009,14 +1885,14 @@ impl Game {
             if (self.stage_info.boss_kind == 0 || !self.boss_defeated) && self.boss_phase == 0 {
                 let enemy = matches!(spawn.kind, assets::FIGHTER | assets::DIVER | assets::TURRET);
                 if enemy || !repeated {
-                    self.spawn_encounter(spawn, local - distance, bank, token);
+                    self.spawn_encounter(spawn, local - distance as f32, bank, token);
                 }
             }
         }
     }
     #[inline(never)]
-    fn spawn_encounter(&mut self, mut spawn: Spawn, late: u16, bank: &AssetBank<'_>, token: u8) {
-        let mut z = 1800;
+    fn spawn_encounter(&mut self, mut spawn: Spawn, late: f32, bank: &AssetBank<'_>, token: u8) {
+        let mut z = 1800.0;
         if matches!(spawn.kind, assets::FIGHTER | assets::DIVER | assets::TURRET) {
             // A local stream makes layouts independent of kills, rendering,
             // missile targeting, or encounters skipped during a late handoff.
@@ -2038,29 +1914,28 @@ impl Game {
                     .clamp(-55, 90);
             }
             random = placement_random(random);
-            z += i16::from(random & 127) - 64;
+            z += f32::from(random & 127) - 64.0;
         }
         self.spawn_actor_at(spawn, late, bank, z);
     }
     #[cfg(test)]
-    fn spawn_actor(&mut self, spawn: Spawn, late: u16, bank: &AssetBank<'_>) {
-        self.spawn_actor_at(spawn, late, bank, 1800);
+    fn spawn_actor(&mut self, spawn: Spawn, late: f32, bank: &AssetBank<'_>) {
+        self.spawn_actor_at(spawn, late, bank, 1800.0);
     }
+    /// `late`: world units the rail has passed the encounter's position by.
     #[inline(never)]
-    fn spawn_actor_at(&mut self, spawn: Spawn, late: u16, bank: &AssetBank<'_>, z: i16) {
+    fn spawn_actor_at(&mut self, spawn: Spawn, late: f32, bank: &AssetBank<'_>, z: f32) {
         // Handles host inspection and a delayed segment handoff without replaying
         // an entire section's expired encounters at once.
-        if late >= 1600 {
+        if late >= 1600.0 {
             return;
         }
-        let z = z - late as i16;
+        let (x, y) = (f32::from(spawn.x), f32::from(spawn.y));
         if spawn.kind == assets::CRYSTAL {
+            // Where it is at the tick's end, before this tick's update moves it.
+            let z = z - late + self.forward_speed() * self.dt;
             self.add_pickup(
-                Vec3 {
-                    x: spawn.x,
-                    y: spawn.y,
-                    z,
-                },
+                Vec3::new(x, y, z),
                 if spawn.flags & 1 != 0 { 2 } else { 1 },
             );
             return;
@@ -2090,88 +1965,99 @@ impl Game {
                 // Bit 7 credits the shot's owner; keep it for a live shot.
                 if *lock & 0x7f == target { *lock &= 0x80; }
             }
-            self.actors[slot] = Actor {
-                pos: Vec3 {
-                    x: spawn.x,
-                    y: spawn.y,
-                    z,
-                },
-                origin_x: spawn.x,
-                origin_y: spawn.y,
-                age: if self.boost_active() { late >> 4 } else { late >> 3 },
+            let mut actor = Actor {
+                pos: Vec3::new(x, y, z),
+                origin_x: x,
+                origin_y: y,
+                age: 0.0,
                 kind: spawn.kind,
                 hp,
                 flags: spawn.flags,
-                approach_speed: if obstacle { self.forward_speed() as u8 }
-                    else { spec.speed + (self.forward_speed() - SPEED) as u8 },
+                approach_speed: if obstacle { self.forward_speed() }
+                    else { f32::from(spec.speed) + self.forward_speed() - SPEED },
             };
-            self.actor_hit_flash_ticks[slot] = 0;
-            self.mark_newborn(slot);
+            // It entered when the rail reached its record, `late` world units
+            // ago: fly it through those beats with its own motion, so it is
+            // where it belongs at this tick's end whatever the tick length.
+            let beats = late / self.forward_speed();
+            let mut attack = 0;
+            if beats > 0.0 {
+                actor.age = beats;
+                actor.pos.z -= (self.forward_speed() - SPEED) * beats;
+                if obstacle {
+                    actor.pos.z -= SPEED * beats;
+                } else {
+                    // SAFETY: `ship_target` returns one of this Game's ship positions.
+                    let target = unsafe { *self.ship_target(slot as u8) };
+                    let start = actor.pos.z;
+                    attack = (self.motion())(&mut actor, &target, slot as u8, beats, 0.0, start);
+                }
+            }
+            self.actors[slot] = actor;
+            // A gate it crossed while catching up fires now, as it would
+            // have on the tick it fell in.
+            if attack != 0 {
+                self.enemy_attack(actor_center_sim(&actor, bank), attack);
+            }
+            self.newborn |= 1 << slot;
+            self.actor_hit_flash_ticks[slot] = 0.0;
         }
     }
-    fn update_actors(&mut self, bank: &AssetBank<'_>) {
-        let step = match self.stage_info.enemy_profile {
+    /// The current stage's enemy patterns.
+    fn motion(&self) -> enemies::Motion {
+        match self.stage_info.enemy_profile {
             0 => enemies::enemy_lowlands,
             1 => enemies::enemy_canyon,
             2 => enemies::enemy_fortress,
             _ => enemies::enemy_carrier,
-        };
-        self.update_actors_with(bank, step);
+        }
+    }
+    fn update_actors(&mut self, bank: &AssetBank<'_>) {
+        self.update_actors_with(bank, self.motion());
     }
     #[inline(always)]
-    fn update_actors_with(
-        &mut self,
-        bank: &AssetBank<'_>,
-        step: unsafe extern "C" fn(*mut Actor, *const Vec3, u8, Rate) -> u8,
-    ) {
+    fn update_actors_with(&mut self, bank: &AssetBank<'_>, step: enemies::Motion) {
+        let dt = self.dt;
         for i in 0..ACTORS {
             let mut a = self.actors[i];
-            if a.kind == 0 {
+            if a.kind == 0 || self.newborn & (1 << i) != 0 {
                 continue;
             }
-            let rate = self.actor_rate(i);
-            a.age = a.age.wrapping_add(rate.beat() as u16);
+            let born = a.age;
+            a.age += dt;
             let obstacle = matches!(a.kind, assets::BUILDING | assets::ROCK);
             let old_z = a.pos.z;
-            a.pos.z -= rate.step(self.forward_speed() - SPEED);
+            a.pos.z -= (self.forward_speed() - SPEED) * dt;
             let attack = if obstacle {
-                a.pos.z -= rate.step(SPEED);
+                a.pos.z -= SPEED * dt;
                 0
             } else {
-                // The pattern moves every tick; its fire gate reads the age,
-                // which only a beat advances.
-                let fire = unsafe { step(&mut a, self.ship_target(i as u8), i as u8, rate) };
-                if rate.beat() { fire } else { 0 }
+                // SAFETY: `ship_target` returns one of this Game's ship positions.
+                let target = unsafe { *self.ship_target(i as u8) };
+                step(&mut a, &target, i as u8, dt, born, old_z)
             };
-            // The closing speed per beat (missile guidance leads by it).
-            let closed = old_z - a.pos.z;
-            a.approach_speed = if rate.inc == rate::BEAT {
-                closed
-            } else {
-                ((closed as i32 * rate::BEAT as i32 + rate.inc as i32 / 2) / rate.inc as i32) as i16
-            }
-            .clamp(0, 31) as u8;
+            a.approach_speed = ((old_z - a.pos.z) / dt).clamp(0.0, 31.0);
             if attack != 0 {
                 self.enemy_attack(actor_center_sim(&a, bank), attack);
             }
             let radius = if a.small_debris() {
-                18
+                18.0
             } else if obstacle {
-                36
+                36.0
             } else {
-                bank.enemy(a.kind).ram_radius as i16
+                f32::from(bank.enemy(a.kind).ram_radius)
             };
             let rammed = if self.mode == Mode::Playing
                 && (a.pos.z - PLAYER_Z).abs()
                     < if a.small_debris() {
-                        16
+                        16.0
                     } else if obstacle {
-                        32
+                        32.0
                     } else {
                         ENEMY_RAM_DEPTH
                     }
             {
-                self.ships_near(actor_center_sim(&a, bank), radius as u8)
+                self.ships_near(actor_center_sim(&a, bank), radius)
             } else {
                 0
             };
@@ -2184,7 +2070,7 @@ impl Game {
             }
             self.actors[i] = a;
         }
-        self.clear_newborn();
+        self.newborn = 0;
     }
     fn update_boss(&mut self) {
         self.update_boss_for(match self.stage_info.boss_kind {
@@ -2194,7 +2080,7 @@ impl Game {
         });
     }
     #[inline(always)]
-    fn boss_start_ticks(&self) -> u16 {
+    fn boss_start_ticks(&self) -> f32 {
         if self.stage_info.boss_kind >= 4 {
             SPACE_BOSS_START_TICKS
         } else {
@@ -2206,35 +2092,39 @@ impl Game {
         if kind == 0 || self.boss_defeated {
             return;
         }
-        // The boss arrives on the beat whose end reaches its start, as at
-        // 50 Hz, and takes that beat's whole step plus the rest of the tick.
-        let arriving = self.beat() && self.beat_rail() >= self.boss_start_ticks();
+        let arriving = self.stage_ticks >= self.boss_start_ticks();
         if !(self.boss_started || arriving) {
             return;
         }
-        let rate = if self.boss_started { self.rate() } else { Rate { pre: 0, inc: rate::BEAT + self.phase() } };
+        // Arriving, it moves only for the part of the tick since the rail
+        // reached its start.
+        let beats = if self.boss_started {
+            self.dt
+        } else {
+            ((self.stage_ticks - self.boss_start_ticks()) / self.rail_speed()).clamp(0.0, self.dt)
+        };
         if !self.boss_started { self.sound(Effect::BossArrival, 0); }
         self.boss_started = true;
-        if self.boss_split_ticks != 0 { return; }
-        if self.boss_phase == 0 { self.bosses[0].pos.z = (self.bosses[0].pos.z - rate.step(8)).max(680); }
-        // The attack cadence counts beats.
-        if !self.beat() { return; }
+        if self.boss_split_ticks > 0.0 { return; }
+        if self.boss_phase == 0 { self.bosses[0].pos.z = (self.bosses[0].pos.z - 8.0 * beats).max(680.0); }
+        // The attack cadence counts whole beats of the clock.
         let divisor = self.boss_divisor();
         for index in 0..self.boss_count() {
             let boss = self.bosses[index];
-            if boss.core == 0 || boss.pos.z > 900 { continue; }
+            if boss.core == 0 || boss.pos.z > 900.0 { continue; }
             let exposed = boss.exposed();
             let rate = if kind == 1 { 50 } else if kind == 2 { 45 } else if exposed { 25 } else { 40 };
-            let pulse = enemies::boss_pulse(self.ticks.wrapping_add(index as u16 * 11), rate);
+            let offset = index as i32 * 11;
+            let pulse = self.clock_beats().map(|beat| enemies::boss_pulse(beat + offset, rate)).max().unwrap_or(0);
             if pulse == 0 { continue; }
             let side = pulse == 2;
             if exposed {
                 let mut pos = boss.part_position(2, divisor);
-                let x = ((14 * assets::BOSS_SCALE) as u8 >> self.boss_scale_shift()) as i16;
+                let x = (14 * assets::BOSS_SCALE) as f32 / divisor;
                 pos.x += if side { x } else { -x };
                 self.enemy_shot(pos);
                 if kind == 1 {
-                    pos.x += if side { -2 * x } else { 2 * x };
+                    pos.x += if side { -2.0 * x } else { 2.0 * x };
                     self.enemy_shot(pos);
                 }
             } else {
@@ -2244,8 +2134,8 @@ impl Game {
                         let mut pos = boss.part_position(part, divisor);
                         // Miniature reactors are flat diamonds; fire from their centers.
                         if self.boss_phase == 0 {
-                            pos.y += 18 * assets::BOSS_SCALE;
-                            pos.z -= 28 * assets::BOSS_SCALE;
+                            pos.y += (18 * assets::BOSS_SCALE) as f32;
+                            pos.z -= (28 * assets::BOSS_SCALE) as f32;
                         }
                         self.enemy_attack(pos, if kind == 2 { 2 } else { 1 });
                     }
@@ -2262,24 +2152,22 @@ impl Game {
             }
             if s.kind == 3 {
                 let mut target = self.missile_lock(i);
-                // Guidance turns the missile once a beat; it flies every tick.
-                if self.beat() {
-                    self.steer_missile(&mut s, &mut target, bank);
-                    self.set_missile_lock(i, target);
-                }
+                self.steer_missile(&mut s, &mut target, bank);
+                self.set_missile_lock(i, target);
             }
             let old_z = s.pos.z;
-            s.pos.x += self.st(s.dx as i16);
-            s.pos.y += self.st(s.dy as i16);
-            s.pos.z += self.st(match s.kind {
-                1 => 48,
-                3 => 32,
-                _ => -18 - (self.forward_speed() - SPEED),
-            });
-            if s.pos.z > 2400
+            let dt = self.dt;
+            s.pos.x += s.dx * dt;
+            s.pos.y += s.dy * dt;
+            s.pos.z += dt * match s.kind {
+                1 => 48.0,
+                3 => 32.0,
+                _ => -18.0 - (self.forward_speed() - SPEED),
+            };
+            if s.pos.z > 2400.0
                 || s.pos.z < crate::render::NEAR
-                || s.pos.x.abs() > 1000
-                || s.pos.y.abs() > 600
+                || s.pos.x.abs() > 1000.0
+                || s.pos.y.abs() > 600.0
             {
                 s.kind = 0;
             }
@@ -2328,9 +2216,9 @@ impl Game {
                 }
             } else if self.mode == Mode::Playing
                 && s.kind == 2
-                && swept_z(old_z, s.pos.z, PLAYER_Z, 10)
+                && swept_z(old_z, s.pos.z, PLAYER_Z, 10.0)
                 && {
-                    hostile_hit = self.ships_near(s.pos, 12);
+                    hostile_hit = self.ships_near(s.pos, 12.0);
                     hostile_hit != 0
                 }
             {
@@ -2348,7 +2236,7 @@ impl Game {
     /// The first actor slot, in slot order, that a player shot or missile at
     /// `pos` hits after moving from depth `old_z`.
     #[inline(always)]
-    fn shot_target(&self, old_z: i16, pos: &Vec3, bank: &AssetBank<'_>) -> Option<usize> {
+    fn shot_target(&self, old_z: f32, pos: &Vec3, bank: &AssetBank<'_>) -> Option<usize> {
         {
             for a in 0..ACTORS {
                 let target = &self.actors[a];
@@ -2356,11 +2244,11 @@ impl Game {
                     continue;
                 }
                 let radius = if target.small_debris() {
-                    18
+                    18.0
                 } else if matches!(target.kind, assets::ROCK | assets::BUILDING) {
-                    35
+                    35.0
                 } else {
-                    bank.enemy(target.kind).shot_radius as i16
+                    f32::from(bank.enemy(target.kind).shot_radius)
                 };
                 if swept_z(old_z, pos.z, target.pos.z, radius)
                     && close_xy(*pos, actor_center_sim(target, bank), radius)
@@ -2382,7 +2270,7 @@ impl Game {
         position: Vec3,
         id: u8,
         bank: &AssetBank<'_>,
-    ) -> Option<(Vec3, i16)> {
+    ) -> Option<(Vec3, f32)> {
         let (target, closing) = if (1..=ACTORS as u8).contains(&id) {
             let actor = self.actors[id as usize - 1];
             let spec = bank.enemy(actor.kind);
@@ -2393,16 +2281,16 @@ impl Game {
                 Vec3 {
                     y: actor.pos.y
                         + if actor.small_debris() {
-                            10
+                            10.0
                         } else {
-                            spec.center_y as i16
+                            f32::from(spec.center_y)
                         },
                     ..actor.pos
                 },
-                32 + actor.approach_speed as i16,
+                32.0 + actor.approach_speed,
             )
         } else {
-            if !self.boss_started || self.boss_defeated || self.boss_split_ticks != 0
+            if !self.boss_started || self.boss_defeated || self.boss_split_ticks > 0.0
                 || !(13..=24).contains(&id) { return None; }
             let index = (id - 13) as usize / 3;
             let part = (id - 13) % 3;
@@ -2414,9 +2302,9 @@ impl Game {
                 _ => !boss.exposed(),
             } { return None; }
             (boss.part_position(part, self.boss_divisor()),
-             if self.boss_phase == 0 && boss.pos.z > 680 { 40 } else { 32 })
+             if self.boss_phase == 0 && boss.pos.z > 680.0 { 40.0 } else { 32.0 })
         };
-        if target.z - position.z > 0 {
+        if target.z - position.z > 0.0 {
             Some((target, closing))
         } else {
             None
@@ -2428,7 +2316,7 @@ impl Game {
         position: Vec3,
         target: &mut u8,
         bank: &AssetBank<'_>,
-    ) -> Option<(Vec3, i16)> {
+    ) -> Option<(Vec3, f32)> {
         if let Some(candidate) = self.missile_candidate(position, *target, bank) {
             return Some(candidate);
         }
@@ -2479,10 +2367,12 @@ impl Game {
                         missile_velocity(target.y - shot.pos.y, closing, dz),
                     )
                 } else {
-                    (0, 0)
+                    (0.0, 0.0)
                 };
-            shot.dx += (dx - shot.dx).clamp(-1, 1);
-            shot.dy += (dy - shot.dy).clamp(-1, 1);
+            // Guidance turns the missile by up to one unit a beat a beat.
+            let turn = self.dt;
+            shot.dx += (dx - shot.dx).clamp(-turn, turn);
+            shot.dy += (dy - shot.dy).clamp(-turn, turn);
         }
     }
     #[inline(never)]
@@ -2521,7 +2411,7 @@ impl Game {
     }
     #[inline(never)]
     fn bomb(&mut self, bank: &AssetBank<'_>) {
-        if self.boss_split_ticks != 0 { return; }
+        if self.boss_split_ticks > 0.0 { return; }
         self.bombs -= 1;
         self.presentation_event = PresentationEvent::Bomb;
         self.sound(Effect::Bomb, 0);
@@ -2537,7 +2427,7 @@ impl Game {
                 }
             }
         }
-        if self.boss_started && !self.boss_defeated && self.boss_split_ticks == 0 {
+        if self.boss_started && !self.boss_defeated && self.boss_split_ticks <= 0.0 {
             let count = self.boss_count();
             for boss in &mut self.bosses[..count] {
                 if boss.core == 0 { continue; }
@@ -2548,17 +2438,17 @@ impl Game {
             }
             self.check_boss_death();
         }
-        self.explode(Vec3 { x: 0, y: 0, z: 400 }, 1);
+        self.explode(Vec3::new(0.0, 0.0, 400.0), 1);
     }
     #[inline(never)]
-    extern "C" fn damage_player(&mut self, amount: u8) {
-        if self.invulnerability > 0 || self.mode != Mode::Playing {
+    fn damage_player(&mut self, amount: u8) {
+        if self.invulnerability > 0.0 || self.mode != Mode::Playing {
             return;
         }
         let previous_shield = self.shield;
         self.shield = self.shield.saturating_sub(amount);
-        self.invulnerability = 35;
-        self.hit_flash_ticks = 35;
+        self.invulnerability = 35.0;
+        self.hit_flash_ticks = 35.0;
         if self.presentation_event != PresentationEvent::Bomb {
             self.presentation_event = PresentationEvent::Hit;
         }
@@ -2567,7 +2457,7 @@ impl Game {
                        else { Effect::PlayerHit });
         }
         if self.shield == 0 {
-            self.boost_cycle = 0;
+            self.boost_cycle = 0.0;
             self.controls.flags &= !BOOST_ACTIVE;
             self.lives = self.lives.saturating_sub(1);
             self.explode(self.player, 7);
@@ -2577,7 +2467,7 @@ impl Game {
                 2 => self.mode = Mode::GameOver,
                 _ => {
                     self.mode = Mode::Respawning;
-                    self.respawn_ticks = 75;
+                    self.respawn_ticks = 75.0;
                 }
             }
             // A held fire button cannot dismiss the result or trigger a restart.
@@ -2587,15 +2477,14 @@ impl Game {
     #[inline(never)]
     fn respawn(&mut self) {
         self.presentation_event = PresentationEvent::Reset;
-        self.stage_ticks = 0;
-        self.transition_ticks = 0;
-        self.set_rail_fine(0);
+        self.stage_ticks = 0.0;
+        self.transition_ticks = 0.0;
         self.spawn_segment = self.segment_index();
         self.spawn_cursor = 0;
         self.repeat_spawn_cursor = 0;
         self.actors = [Actor::EMPTY; ACTORS];
-        self.actor_hit_flash_ticks = [0; ACTORS];
-        self.bosses[0].flash = 0;
+        self.actor_hit_flash_ticks = [0.0; ACTORS];
+        self.bosses[0].flash = 0.0;
         self.damage_feedback_tick = self.ticks;
         self.shots = [Shot::EMPTY; SHOTS];
         self.missile_targets = [0; SHOTS];
@@ -2608,21 +2497,17 @@ impl Game {
         self.reset_bosses();
     }
     fn reset_ship(&mut self) {
-        self.player = Vec3 {
-            x: if self.swapped { SECOND_SHIP_X } else { 0 },
-            y: 0,
-            z: PLAYER_Z,
-        };
+        self.player = Vec3::new(if self.swapped { SECOND_SHIP_X } else { 0.0 }, 0.0, PLAYER_Z);
         self.flight = Flight::ZERO;
-        self.boost_cycle = 0;
+        self.boost_cycle = 0.0;
         self.controls.flags &= !BOOST_ACTIVE;
         self.shield = 100;
-        self.invulnerability = 100;
-        self.hit_flash_ticks = 0;
-        self.roll_ticks = 0;
-        self.roll_cooldown = 0;
-        self.shot_cooldown = 0;
-        self.respawn_ticks = 0;
+        self.invulnerability = 100.0;
+        self.hit_flash_ticks = 0.0;
+        self.roll_ticks = 0.0;
+        self.roll_cooldown = 0.0;
+        self.shot_cooldown = 0.0;
+        self.respawn_ticks = 0.0;
         self.bombs = self.bombs.max(1);
         self.controls.flags &= !FIRE_ARMED;
         self.controls.flags &= !LEFT_ARMED;
@@ -2648,50 +2533,43 @@ impl Game {
     }
     #[inline(never)]
     fn update_pickups(&mut self) {
-        let speed = self.st(self.forward_speed());
-        let pull = self.st(PICKUP_MAGNET_SPEED);
+        let speed = self.forward_speed() * self.dt;
+        let pull = PICKUP_MAGNET_SPEED * self.dt;
         for i in 0..self.pickups.len() {
-            // SAFETY: `p` is a raw pointer into `self.pickups`, used only
-            // between whole-Game accesses (`ships_near` reads, and
-            // `collect_pickup`/`sound_at` run after its last use), so no
-            // reference to the pickup is ever live across them.
-            let p: *mut Pickup = core::ptr::addr_of_mut!(self.pickups[i]);
-            unsafe {
-                if (*p).kind == 0 {
-                    continue;
-                }
-                (*p).pos.z -= speed;
-                if self.mode == Mode::Playing {
-                    let depth = (*p).pos.z.wrapping_sub(PLAYER_Z);
-                    if depth as u16 <= PICKUP_MAGNET_DEPTH as u16 {
-                        let near = self.ships_near((*p).pos, PICKUP_MAGNET_RANGE as u8);
-                        if near != 0 {
-                            // Move the visible pickup gently toward the (first) ship,
-                            // leaving the collection hitbox unchanged and allowing
-                            // steering to outrun it.
-                            let ship = if near & 1 != 0 { self.player } else { self.reserve.player };
-                            (*p).pos.x = magnet_coordinate((*p).pos.x, ship.x, pull);
-                            (*p).pos.y = magnet_coordinate((*p).pos.y, ship.y, pull);
-                        }
-                    }
-                    if depth.wrapping_add(24) as u16 <= 48 {
-                        let collected = self.ships_near((*p).pos, 28);
-                        if collected != 0 {
-                            let kind = (*p).kind;
-                            let (x, z) = ((*p).pos.x, (*p).pos.z);
-                            (*p).kind = 0;
-                            self.collect_pickup(kind, if collected & 1 != 0 { 1 } else { 2 });
-                            self.sound_at(Effect::Pickup, x, z);
-                            continue;
-                        }
+            let mut p = self.pickups[i];
+            if p.kind == 0 {
+                continue;
+            }
+            p.pos.z -= speed;
+            if self.mode == Mode::Playing {
+                let depth = p.pos.z - PLAYER_Z;
+                if (0.0..=PICKUP_MAGNET_DEPTH).contains(&depth) {
+                    let near = self.ships_near(p.pos, PICKUP_MAGNET_RANGE);
+                    if near != 0 {
+                        // Move the visible pickup gently toward the (first) ship,
+                        // leaving the collection hitbox unchanged and allowing
+                        // steering to outrun it.
+                        let ship = if near & 1 != 0 { self.player } else { self.reserve.player };
+                        p.pos.x = magnet_coordinate(p.pos.x, ship.x, pull);
+                        p.pos.y = magnet_coordinate(p.pos.y, ship.y, pull);
                     }
                 }
-                // Camera-facing pickups are flat: once behind the near plane they
-                // cannot be drawn, so the slot is released there.
-                if (*p).pos.z < crate::render::NEAR {
-                    (*p).kind = 0;
+                if depth.abs() <= 24.0 {
+                    let collected = self.ships_near(p.pos, 28.0);
+                    if collected != 0 {
+                        self.pickups[i].kind = 0;
+                        self.collect_pickup(p.kind, if collected & 1 != 0 { 1 } else { 2 });
+                        self.sound_at(Effect::Pickup, p.pos.x, p.pos.z);
+                        continue;
+                    }
                 }
             }
+            // Camera-facing pickups are flat: once behind the near plane they
+            // cannot be drawn, so the slot is released there.
+            if p.pos.z < crate::render::NEAR {
+                p.kind = 0;
+            }
+            self.pickups[i] = p;
         }
     }
     /// Award the collected pickup `hit_amount` (1 shield, 2 bomb) to `ships`.
@@ -2706,25 +2584,21 @@ impl Game {
         let index = self
             .explosions
             .iter()
-            .position(|e| e.ticks == 0)
+            .position(|e| e.ticks <= 0.0)
             .unwrap_or((self.ticks as usize) % 6);
         self.explosions[index] = Explosion {
             pos,
             ticks: EXPLOSION_TICKS,
             color,
         };
-        {
-            self.tempo.explosion_born[index] = self.phase();
-        }
     }
     #[inline(never)]
     fn update_explosions(&mut self) {
-        let speed = self.st(self.forward_speed());
-        let beat = self.beat() as u8;
-        for e in &mut self.explosions {
-            if e.ticks > 0 {
-                e.ticks -= beat;
-                e.pos.z -= speed;
+        let speed = self.forward_speed() * self.dt;
+        for i in 0..self.explosions.len() {
+            if self.explosions[i].ticks > 0.0 {
+                self.explosions[i].ticks = self.count_down(self.explosions[i].ticks);
+                self.explosions[i].pos.z -= speed;
             }
         }
     }
@@ -2740,7 +2614,7 @@ impl Game {
         if self.mode == Mode::Victory {
             struct Fade<'a, S> {
                 sink: &'a mut S,
-                ticks: u16,
+                ticks: f32,
             }
             impl<S: GeometrySink> GeometrySink for Fade<'_, S> {
                 fn checkpoint(&self) -> Option<crate::render::Checkpoint> {
@@ -2852,11 +2726,7 @@ impl Game {
                     shadow_model(
                         bank,
                         assets::CARRIER,
-                        Vec3 {
-                            x: 0,
-                            y: 0,
-                            z: self.bosses[0].pos.z,
-                        },
+                        Vec3::new(0.0, 0.0, self.bosses[0].pos.z),
                         false,
                         camera_y,
                     ),
@@ -2884,9 +2754,9 @@ impl Game {
         for pickup in &self.pickups {
             if pickup.kind != 0 {
                 let (half_x, half_z, shape) = if pickup.kind == 1 {
-                    (13, 13, 3)
+                    (13.0, 13.0, 3)
                 } else {
-                    (16, 12, 4)
+                    (16.0, 12.0, 4)
                 };
                 let caster = Caster {
                     center: Vec3 {
@@ -2905,7 +2775,7 @@ impl Game {
                 let radius = if shot.kind == 2 {
                     ENEMY_SHOT_RADIUS
                 } else {
-                    3 + shot.damage as i16
+                    3.0 + f32::from(shot.damage)
                 };
                 let caster = Caster {
                     center: Vec3 {
@@ -2946,7 +2816,7 @@ impl Game {
             sink,
             count: 0,
             limit: 174,
-            camera_y: 0,
+            camera_y: 0.0,
             color_override: 0,
             extra_flags: 0,
         };
@@ -2959,19 +2829,15 @@ impl Game {
     /// The level-name splash temporarily hides it until the banner clears.
     /// Native callers run this in SHADOW while the shared projector is loaded.
     #[inline(never)]
-    pub fn reticle_position(&self) -> Option<(i16, i16)> {
+    pub fn reticle_position(&self) -> Option<(f32, f32)> {
         if !matches!(self.mode, Mode::Playing | Mode::Transition)
-            || crate::hud::sector_banner_active(self.mode, self.stage_ticks * 8)
+            || crate::hud::sector_banner_active(self.mode, self.local_distance())
         {
             return None;
         }
         // In co-op the dot moves to the second ship while the first is down.
         let ship = if self.coop() && !ship_flying(self.front()) { &self.reserve } else { self.front() };
-        let point = Vec3 {
-            x: ship.player.x,
-            y: ship.player.y - self.camera_y(),
-            z: crate::reticle::DISTANCE,
-        };
+        let point = Vec3::new(ship.player.x, ship.player.y - self.camera_y(), crate::reticle::DISTANCE);
         Some(crate::projection::project(point))
     }
     /// Draw prepared foreground state without advancing presentation timers.
@@ -3008,37 +2874,30 @@ impl Game {
             for index in 0..self.ship_slots() {
             let Some(ship) = self.flying_ship(index) else { continue };
             let checkpoint = sink.begin_group();
-            let mut appearance = self.ship_appearance(ship);
-            if appearance < 256 {
-                // The second ship's palette ($80) unless it is flashing white.
-                appearance |= (index as u16) << 15;
-            }
+            let (roll, white) = self.ship_appearance(ship);
             sink.extra_flags = TERRAIN_CLEAR_GEOMETRY | crate::PLAYER_GEOMETRY;
-            sink.color_override = (appearance >> 8) as u8;
+            // White while flashing, else the second ship's palette ($80).
+            sink.color_override = if white { 1 } else if index == 1 { 0x80 } else { 0 };
             emit_mesh(
                 sink,
                 bank,
                 assets::PLAYER,
                 ship.player,
-                0,
+                0.0,
                 self.ship_pitch(ship),
-                appearance as u8,
+                roll,
                 false,
             );
             sink.color_override = 0;
             // Each flat exhaust has an explicit underside for high climbs.
             let exhaust = self.ship_exhaust(ship);
             let ship = ship.player;
-            for x in [-11, 11] {
-                let p = Vec3 {
-                    x: ship.x + x,
-                    y: ship.y - 3,
-                    z: PLAYER_Z - 20,
-                };
-                let left = Vec3 { x: p.x - 3, ..p };
-                let right = Vec3 { x: p.x + 3, ..p };
+            for x in [-11.0, 11.0] {
+                let p = Vec3::new(ship.x + x, ship.y - 3.0, PLAYER_Z - 20.0);
+                let left = Vec3 { x: p.x - 3.0, ..p };
+                let right = Vec3 { x: p.x + 3.0, ..p };
                 let tip = Vec3 {
-                    z: p.z - (exhaust & 255) as i16,
+                    z: p.z - (exhaust & 255) as f32,
                     ..p
                 };
                 tri(sink, left, right, tip, (exhaust >> 8) as u8);
@@ -3067,7 +2926,7 @@ impl Game {
                     if s.kind == 2 {
                         ENEMY_SHOT_RADIUS
                     } else {
-                        3 + s.damage as i16
+                        3.0 + f32::from(s.damage)
                     },
                     if s.kind == 2 {
                         7
@@ -3089,12 +2948,11 @@ impl Game {
             }
             sink.finish_group(checkpoint);
         }
-        for (_index, e) in self.explosions.iter().enumerate() {
-            if e.ticks > 0 {
+        for e in &self.explosions {
+            if e.ticks > 0.0 {
                 let checkpoint = sink.begin_group();
-                // Three units a beat, and its share of them since the beat.
-                let grown = self.tween(3, self.tempo.explosion_born[_index]);
-                diamond(sink, e.pos, 4 + (EXPLOSION_TICKS - e.ticks) as i16 * 3 + grown, e.color);
+                // It grows three units a beat.
+                diamond(sink, e.pos, 4.0 + (EXPLOSION_TICKS - e.ticks) * 3.0, e.color);
                 sink.finish_group(checkpoint);
             }
         }
@@ -3127,29 +2985,23 @@ impl Game {
                     0
                 };
                 sink.limit = limit.saturating_sub(reserve);
-                let mut proxy = (a.pos.z > 1200 && !crate::detail::full())
+                let mut proxy = (a.pos.z > 1200.0 && !crate::detail::full())
                     || (sink.sink.checkpoint().is_none()
                         && sink.count + bank.face_count(a.kind) as u16 > sink.limit);
                 if !proxy {
                     let checkpoint = sink.begin_group();
+                    // Rolling enemies turn two 256ths of a turn a beat.
                     let roll = if bank.enemy(a.kind).render_mode == 1 {
-                        // Two steps a beat, and its share of them since the beat.
-                        (a.age as u8).wrapping_mul(2).wrapping_add(self.tween(2, 0) as u8)
+                        crate::math::turns256(a.age * 2.0)
                     } else {
-                        0
+                        0.0
                     };
                     // Rotate space rocks around their scaled center, preserving
-                    // collision alignment while keeping terrestrial meshes still.
+                    // collision alignment while keeping terrestrial meshes still:
+                    // one 256th of a turn every two beats.
                     let space_rock = self.stage_info.theme >= assets::FIRST_ORBITAL_THEME
                         && a.kind == assets::ROCK;
-                    // One step every two beats, counted in twelfths at 120 Hz.
-                    let pitch = if !space_rock {
-                        0
-                    } else if self.fast() {
-                        ((a.age as u32 * rate::BEAT as u32 + self.phase() as u32) / (2 * rate::BEAT as u32)) as u8
-                    } else {
-                        (a.age as u8) >> 1
-                    };
+                    let pitch = if space_rock { crate::math::turns256(a.age / 2.0) } else { 0.0 };
                     let position = if space_rock {
                         actor_center(*a, bank)
                     } else {
@@ -3160,7 +3012,7 @@ impl Game {
                         bank,
                         a.kind,
                         position,
-                        0,
+                        0.0,
                         pitch,
                         roll,
                         a.small_debris(),
@@ -3180,13 +3032,13 @@ impl Game {
                             a.kind,
                             actor_center(*a, bank),
                             if a.kind == assets::FIGHTER {
-                                assets::enemy_scaled(22)
+                                assets::enemy_scaled(22) as f32
                             } else if a.kind <= bank.enemy_count() {
-                                assets::enemy_scaled(18)
+                                assets::enemy_scaled(18) as f32
                             } else if a.small_debris() {
-                                9
+                                9.0
                             } else {
-                                18
+                                18.0
                             },
                         );
                     }
@@ -3210,7 +3062,6 @@ impl Game {
             sink,
             segment,
             self.scenery_ticks(),
-            self.rail_fraction(),
             self.segment_index(),
             self.transition_progress(),
             self.scenery_camera_y(),
@@ -3222,7 +3073,7 @@ impl Game {
     pub fn render_scenery(&self, sink: &mut impl GeometrySink, segment: &Segment<'_>) {
         struct SkyDrift<'a, S: ?Sized> {
             sink: &'a mut S,
-            parallax: [i16; 2],
+            parallax: [f32; 2],
         }
         impl<S: GeometrySink + ?Sized> GeometrySink for SkyDrift<'_, S> {
             fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
@@ -3246,26 +3097,24 @@ impl Game {
     }
     /// A slight camera pan toward the ship: the far backdrop drifts opposite
     /// to its sideways movement and dips as it climbs, nearer clouds more than
-    /// the horizon. Title and map tours drift independently of the ship. The
-    /// arithmetic shift is exact enough and far cheaper than a signed divide;
-    /// outlined because inlining it bloats the GEOMETRY frame driver.
+    /// the horizon. Title and map tours drift independently of the ship.
     #[inline(never)]
-    pub fn sky_parallax(&self) -> [i16; 2] {
+    pub fn sky_parallax(&self) -> [f32; 2] {
         if matches!(self.mode, Mode::Title | Mode::Attract) {
-            // One horizontal cycle takes 512 ticks (10.24 s); the smaller
-            // vertical float takes 1024 ticks (20.48 s), on both PAL and NTSC.
-            [self.wave(1) >> 2, self.wave(2) >> 5]
+            // One horizontal cycle takes 512 beats (10.24 s); the smaller
+            // vertical float takes 1024 beats (20.48 s).
+            [self.wave(1) / 4.0, self.wave(2) / 32.0]
         } else {
-            [self.view_x(), self.view_y() >> 1]
+            [self.view_x(), self.view_y() / 2.0]
         }
     }
     #[inline(never)]
     fn ship_exhaust(&self, ship: &Ship) -> u16 {
         let phase = if self.mode == Mode::Victory {
-            self.ticks.wrapping_sub(self.menu_ticks)
+            (self.ticks - self.menu_ticks).rem_euclid(CLOCK_PERIOD)
         } else {
             self.ticks
-        };
+        } as u16;
         let length = 12 + (phase & 7);
         if ship.controls.flags & BOOST_ACTIVE != 0 {
             // Keep both faces of each flame; white flicker needs no extra faces.
@@ -3275,55 +3124,49 @@ impl Game {
             (8 << 8) | length
         }
     }
+    /// The ship's roll in radians, and whether it flashes white.
     #[inline(never)]
-    /// The ship's roll in the low byte; the high byte is its colour
-    /// override: 1 (white) while flashing.
-    fn ship_appearance(&self, ship: &Ship) -> u16 {
+    fn ship_appearance(&self, ship: &Ship) -> (f32, bool) {
         // The barrel roll's linear spin rides on the coordinated bank, so the
         // end of the spin (a full turn) is continuous with the banked hull.
         // Negative angles lower the right wing (clockwise from the cockpit),
         // the bank's sense for a right turn, so a right roll spins negative.
-        let bank = (ship.flight.bank >> 8) as u8;
-        let roll = if ship.roll_ticks > 0 && self.fast() {
-            // Twelfths of a beat since the roll began, of the roll's whole span.
-            let elapsed = (ROLL_TICKS - ship.roll_ticks) as i32 * rate::BEAT as i32 + self.since(ship.roll_born) as i32;
-            (elapsed * 256 / (ROLL_TICKS as i32 * rate::BEAT as i32) * -(ship.roll_direction as i32)) as u8
-        } else if ship.roll_ticks > 0 {
-            ((ROLL_TICKS - ship.roll_ticks) as i16 * 256 / ROLL_TICKS as i16 * -(ship.roll_direction as i16)) as u8
+        let spin = if ship.roll_ticks > 0.0 {
+            (ROLL_TICKS - ship.roll_ticks) / ROLL_TICKS * crate::math::TURN * -f32::from(ship.roll_direction)
         } else {
-            0
-        }
-        .wrapping_add(bank);
+            0.0
+        };
         // 200 ms phases remain distinct at the current rendering cadence.
         let white = self.mode == Mode::Playing
-            && (ship.hit_flash_ticks > 25
-                || (ship.hit_flash_ticks > 5 && ship.hit_flash_ticks <= 15));
-        roll as u16 | ((white as u16) << 8)
+            && (ship.hit_flash_ticks > 25.0
+                || (ship.hit_flash_ticks > 5.0 && ship.hit_flash_ticks <= 15.0));
+        (spin + ship.flight.bank, white)
     }
     /// The flight model's pitch (nose up while climbing) plus the authored
-    /// ascent of the orbital bridge.
+    /// ascent of the orbital bridge, in radians.
     #[inline(never)]
-    fn ship_pitch(&self, ship: &Ship) -> u8 {
-        let flight = (ship.flight.pitch >> 8) as u8;
+    fn ship_pitch(&self, ship: &Ship) -> f32 {
+        let flight = ship.flight.pitch;
         if self.mode != Mode::Transition || self.stage_info.bridge_profile != 3 {
             return flight;
         }
         let tick = self.transition_ticks;
-        let amount = if tick < 100 {
-            tick / 5
-        } else if tick < 300 {
-            20
+        // Up to twenty 256ths of a turn, nose up, through the ascent.
+        let amount = if tick < 100.0 {
+            tick / 5.0
+        } else if tick < 300.0 {
+            20.0
         } else {
-            (400 - tick) / 5
+            (400.0 - tick) / 5.0
         };
-        flight.wrapping_sub(amount as u8)
+        flight - crate::math::turns256(amount)
     }
     #[cfg(test)]
-    fn player_appearance(&self) -> u16 {
+    fn player_appearance(&self) -> (f32, bool) {
         self.ship_appearance(self.front())
     }
     #[cfg(test)]
-    fn player_pitch(&self) -> u8 {
+    fn player_pitch(&self) -> f32 {
         self.ship_pitch(self.front())
     }
     #[cfg(test)]
@@ -3336,10 +3179,9 @@ impl Game {
             sink,
             segment,
             self.stage_ticks,
-            0,
             self.segment_index(),
             None,
-            0,
+            0.0,
             true,
         );
     }
@@ -3351,18 +3193,18 @@ fn shadow_model(
     id: u8,
     position: Vec3,
     half: bool,
-    camera_y: i16,
+    camera_y: f32,
 ) -> crate::shadow::Caster {
     let spec = bank.shadow_spec(id);
-    let divisor = if half { 2 } else { 1 };
+    let scale = if half { 0.5 } else { 1.0 };
     crate::shadow::Caster {
-        center: Vec3 {
-            x: position.x + spec.offset_x / divisor,
-            y: position.y - camera_y,
-            z: position.z + spec.offset_z / divisor,
-        },
-        half_x: spec.half_x as i16 / divisor,
-        half_z: spec.half_z as i16 / divisor,
+        center: Vec3::new(
+            position.x + f32::from(spec.offset_x) * scale,
+            position.y - camera_y,
+            position.z + f32::from(spec.offset_z) * scale,
+        ),
+        half_x: f32::from(spec.half_x) * scale,
+        half_z: f32::from(spec.half_z) * scale,
         shape: spec.family | (spec.heading << 4),
     }
 }
@@ -3375,22 +3217,22 @@ fn placement_random(value: u8) -> u8 {
 // Resident: used by projectile and bomb damage without duplicating the health
 // comparison and timer update in the crowded SIM overlay.
 #[inline(never)]
-fn damage_boss_part(hp: &mut u8, damage: u8, flash: &mut u8) {
+fn damage_boss_part(hp: &mut u8, damage: u8, flash: &mut f32) {
     let previous = *hp;
     *hp = hp.saturating_sub(damage);
-    if *hp < previous && *flash == 0 {
+    if *hp < previous && *flash <= 0.0 {
         *flash = ENEMY_HIT_FLASH_PENDING;
     }
 }
 
 #[inline(always)]
-fn advance_enemy_hit_flash(flash: &mut u8, elapsed: u8) {
+fn advance_enemy_hit_flash(flash: &mut f32, elapsed: f32) {
     *flash = if *flash == ENEMY_HIT_FLASH_PENDING {
-        ENEMY_HIT_FLASH_TICKS * 2
+        ENEMY_HIT_FLASH_TICKS * 2.0
     } else if *flash > ENEMY_HIT_FLASH_TICKS {
-        flash.saturating_sub(elapsed).max(ENEMY_HIT_FLASH_TICKS)
+        (*flash - elapsed).max(ENEMY_HIT_FLASH_TICKS)
     } else {
-        flash.saturating_sub(elapsed)
+        (*flash - elapsed).max(0.0)
     };
 }
 
@@ -3398,7 +3240,7 @@ struct SceneBudget<'a, S: GeometrySink> {
     sink: &'a mut S,
     count: u16,
     limit: u16,
-    camera_y: i16,
+    camera_y: f32,
     color_override: u8,
     extra_flags: u8,
 }
@@ -3452,24 +3294,22 @@ impl<S: GeometrySink> GeometrySink for SceneBudget<'_, S> {
         }
     }
 }
-// One resident copy keeps foreground GEOMETRY below its projection-helper
-// boundary. SIM's pickup helper uses overlay space instead. Mesh translation
-// already saturates; the bounded camera cannot overflow i16.
-#[inline(never)]
-fn camera_point(p: Vec3, camera_y: i16) -> Vec3 {
+#[inline(always)]
+fn camera_point(p: Vec3, camera_y: f32) -> Vec3 {
     Vec3 {
         y: p.y - camera_y,
         ..p
     }
 }
+/// The chase camera's height: a quarter of the ship's in flight; menus
+/// float around their authored framing.
 #[inline(always)]
-// Each rendering overlay keeps its own small camera calculation.
-fn scene_camera_y(mode: Mode, player_y: i16, ticks: u16) -> i16 {
+fn scene_camera_y(mode: Mode, player_y: f32, ticks: f32) -> f32 {
     if matches!(mode, Mode::Title | Mode::Attract) {
-        let base = if mode == Mode::Title { 0 } else { 40 };
-        base + (crate::math::sin8((ticks >> 2) as u8) >> 6)
+        let base = if mode == Mode::Title { 0.0 } else { 40.0 };
+        base + crate::math::sin256(ticks / 4.0) / 64.0
     } else {
-        40 + player_y / 4
+        40.0 + player_y / 4.0
     }
 }
 #[inline(always)]
@@ -3481,88 +3321,62 @@ fn actor_center_sim(actor: &Actor, bank: &AssetBank<'_>) -> Vec3 {
     }
 }
 #[inline(never)]
-fn actor_center_y(kind: u8, y: i16, flags: u8, bank: &AssetBank<'_>) -> i16 {
+fn actor_center_y(kind: u8, y: f32, flags: u8, bank: &AssetBank<'_>) -> f32 {
     y + match kind {
         assets::ROCK => {
             if flags & assets::SMALL_DEBRIS != 0 {
-                10
+                10.0
             } else {
-                20
+                20.0
             }
         }
-        assets::BUILDING => 30,
-        _ => bank.enemy(kind).center_y as i16,
+        assets::BUILDING => 30.0,
+        _ => f32::from(bank.enemy(kind).center_y),
     }
 }
 #[inline(always)]
 fn actor_center(actor: Actor, bank: &AssetBank<'_>) -> Vec3 {
-    Vec3 {
-        x: actor.pos.x,
-        z: actor.pos.z,
-        y: actor.pos.y
-            + match actor.kind {
-                assets::ROCK => {
-                    if actor.small_debris() {
-                        10
-                    } else {
-                        20
-                    }
-                }
-                assets::BUILDING => 30,
-                _ => bank.enemy(actor.kind).center_y as i16,
-            },
-    }
+    actor_center_sim(&actor, bank)
 }
-// Collision and control helpers belong to every SIM profile. The small audio
-// queue drain stays resident to balance the tight SIM and resident allocations.
-#[inline(never)]
-fn close_xy(a: Vec3, b: Vec3, radius: i16) -> bool {
+#[inline(always)]
+fn close_xy(a: Vec3, b: Vec3, radius: f32) -> bool {
     (a.x - b.x).abs() <= radius && (a.y - b.y).abs() <= radius
 }
-#[inline(never)]
-fn magnet_coordinate(current: i16, target: i16, pull: i16) -> i16 {
-    // The caller has proved both axes are within 64 units. Narrow only that
-    // bounded difference, keeping the coordinates and result fully signed.
-    // `pull` is this tick's share of PICKUP_MAGNET_SPEED.
-    let delta = (target - current) as i8;
-    if delta > pull as i8 {
-        current + pull
-    } else if delta < -pull as i8 {
-        current - pull
-    } else {
-        target
-    }
+/// Move `current` toward `target` by at most `pull`.
+#[inline(always)]
+fn magnet_coordinate(current: f32, target: f32, pull: f32) -> f32 {
+    current + (target - current).clamp(-pull, pull)
 }
-#[inline(never)]
-fn enemy_velocity(player: i16, origin: i16, dz: i16) -> i8 {
-    ((player.saturating_sub(origin).clamp(-512, 512) * 18) / dz).clamp(-8, 8) as i8
+/// An aimed shot's sideways speed, units a beat: it reaches the player's
+/// lane as it closes `dz`.
+#[inline(always)]
+fn enemy_velocity(player: f32, origin: f32, dz: f32) -> f32 {
+    ((player - origin).clamp(-512.0, 512.0) * 18.0 / dz).clamp(-8.0, 8.0)
 }
-#[inline(never)]
-fn missile_velocity(error: i16, closing: i16, dz: i16) -> i8 {
-    // Clamp before multiplying so all guidance arithmetic stays signed 16-bit.
-    // The product wraps and the division truncates toward zero, exactly as
-    // the native kernel reproduces them.
-    ((error.clamp(-512, 512).wrapping_mul(closing)) / dz).clamp(-12, 12) as i8
+/// The missile's guidance: the sideways speed that meets the target as the
+/// missile closes `dz` at `closing` units a beat.
+#[inline(always)]
+fn missile_velocity(error: f32, closing: f32, dz: f32) -> f32 {
+    (error.clamp(-512.0, 512.0) * closing / dz).clamp(-12.0, 12.0)
 }
 /// The ship has lives and is not waiting to return.
 #[inline(always)]
 fn ship_flying(ship: &Ship) -> bool {
-    ship.lives != 0 && ship.respawn_ticks == 0
+    ship.lives != 0 && ship.respawn_ticks <= 0.0
 }
 /// The ship is flying within `radius` of `pos` in X and Y.
-fn ship_near(ship: &Ship, pos: &Vec3, radius: i16) -> bool {
+fn ship_near(ship: &Ship, pos: &Vec3, radius: f32) -> bool {
     ship_flying(ship) && close_xy(*pos, ship.player, radius)
 }
-// coop.S addresses these fields absolutely in the resident Game.
 // `each_ship` actions: each acts on the ship currently in front.
-extern "C" fn hit_ship(game: &mut Game) {
-    if game.hit_dodge && game.roll_ticks != 0 {
+fn hit_ship(game: &mut Game) {
+    if game.hit_dodge && game.roll_ticks > 0.0 {
         game.explode(game.hit_at, 3);
     } else {
         game.damage_player(game.hit_amount);
     }
 }
-extern "C" fn collect_ship(game: &mut Game) {
+fn collect_ship(game: &mut Game) {
     if game.hit_amount == 1 {
         game.shield = game.shield.saturating_add(60).min(100);
     } else {
@@ -3570,10 +3384,10 @@ extern "C" fn collect_ship(game: &mut Game) {
     }
     game.score = game.score.saturating_add(50 / SCORE_UNIT as u16);
 }
-extern "C" fn fly_ship(game: &mut Game) {
-    if game.respawn_ticks != 0 {
-        game.respawn_ticks -= game.beat() as u8;
-        if game.respawn_ticks == 0 {
+fn fly_ship(game: &mut Game) {
+    if game.respawn_ticks > 0.0 {
+        game.respawn_ticks = game.count_down(game.respawn_ticks);
+        if game.respawn_ticks <= 0.0 {
             game.reset_ship();
         }
     } else if game.lives != 0 {
@@ -3583,23 +3397,22 @@ extern "C" fn fly_ship(game: &mut Game) {
     }
     game.controls.clear_pending();
 }
-extern "C" fn settle_ship(game: &mut Game) {
+fn settle_ship(game: &mut Game) {
     game.controls.clear_pending();
 }
 /// A downed or retired co-op ship cannot light its afterburner.
-extern "C" fn boost_ship(game: &mut Game) {
+fn boost_ship(game: &mut Game) {
     if ship_flying(game.front()) {
         game.tick_boost();
     } else {
-        game.boost_cycle = 0;
+        game.boost_cycle = 0.0;
         game.controls.flags &= !(BOOST_PENDING | BOOST_ACTIVE);
     }
 }
-extern "C" fn reset_ship(game: &mut Game) {
+fn reset_ship(game: &mut Game) {
     game.reset_ship();
 }
 /// The second player's ship colours: its blue trim (6, 14) turns red (2, 10).
-/// `fast_emit_mesh` applies the same table, `SHIP2_COLORS`, natively.
 pub(crate) const SECOND_SHIP_COLORS: [u8; 16] = [0, 1, 2, 3, 4, 5, 2, 7, 8, 9, 10, 11, 12, 13, 10, 15];
 #[inline(never)]
 fn tri(sink: &mut impl GeometrySink, a: Vec3, b: Vec3, c: Vec3, color: u8) {
@@ -3618,8 +3431,8 @@ static BOMB_FACES: [[u8; 3]; 2] = [[8, 10, 2], [8, 2, 0]];
 fn flat_shape(
     sink: &mut impl GeometrySink,
     p: Vec3,
-    rx: i16,
-    ry: i16,
+    rx: f32,
+    ry: f32,
     mut colors: u8,
     faces: &[[u8; 3]],
 ) {
@@ -3641,7 +3454,7 @@ fn flat_shape(
 }
 
 #[inline(never)]
-fn diamond(sink: &mut impl GeometrySink, p: Vec3, r: i16, color: u8) {
+fn diamond(sink: &mut impl GeometrySink, p: Vec3, r: f32, color: u8) {
     flat_shape(sink, p, r, r, color | color << 4, &DIAMOND_FACES);
 }
 
@@ -3668,7 +3481,7 @@ fn actor_proxy(
     bank: &AssetBank<'_>,
     kind: u8,
     p: Vec3,
-    radius: i16,
+    radius: f32,
 ) {
     // Most models lead with their broad front facets. These three families
     // instead lead with accent panels; use their visible hull colors so the
@@ -3695,9 +3508,9 @@ fn shield_pickup(sink: &mut impl GeometrySink, p: Vec3) {
     // order, keeping the camera-facing shield to six triangles in total.
     // Use green for subpixel rims: a distant gray edge can otherwise
     // displace the green face when terrain competes for cell colors.
-    let rim = if p.z > 600 { 5 } else { 15 };
-    flat_shape(sink, p, 13, 13, rim | rim << 4, &SHIELD_FACES);
-    flat_shape(sink, p, 10, 10, 0x55, &SHIELD_FACES);
+    let rim = if p.z > 600.0 { 5 } else { 15 };
+    flat_shape(sink, p, 13.0, 13.0, rim | rim << 4, &SHIELD_FACES);
+    flat_shape(sink, p, 10.0, 10.0, 0x55, &SHIELD_FACES);
 }
 
 /// The HUD's bomb icon as a camera-facing 4:3 rectangle with the shield
@@ -3705,12 +3518,12 @@ fn shield_pickup(sink: &mut impl GeometrySink, p: Vec3) {
 #[inline(never)]
 fn bomb_pickup(sink: &mut impl GeometrySink, p: Vec3) {
     // Keep at least one projected pixel of pale rim on purple skies. The
-    // projection scales are 80 horizontally and 133 vertically; these cheap
-    // depth shifts retain the original three-unit margin on nearby pickups.
-    let margin_x = ((p.z >> 6) + 1).max(3);
-    let margin_y = ((p.z >> 7) + 1).max(3);
-    flat_shape(sink, p, 13 + margin_x, 9 + margin_y, 0xff, &BOMB_FACES);
-    flat_shape(sink, p, 13, 9, 0x44, &BOMB_FACES);
+    // projection scales are 80 horizontally and 133 vertically; the margins
+    // grow with depth and keep three units on nearby pickups.
+    let margin_x = (p.z / 64.0 + 1.0).max(3.0);
+    let margin_y = (p.z / 128.0 + 1.0).max(3.0);
+    flat_shape(sink, p, 13.0 + margin_x, 9.0 + margin_y, 0xff, &BOMB_FACES);
+    flat_shape(sink, p, 13.0, 9.0, 0x44, &BOMB_FACES);
 }
 
 #[cfg(test)]

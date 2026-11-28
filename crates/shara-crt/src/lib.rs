@@ -385,7 +385,8 @@ mod tests {
             g.fill_rect_color(Rect::new(0, 0, mode.width as u32, mode.height as u32), 14);
             g.env.clip = Rect::new(px, py, pw, ph);
             g.env.origin = (px + round, py - round);
-            let mut coordinate = |span: u32, far: bool| if far { rng.below(16_000) as i32 - 8000 } else { rng.below(span + 40) as i32 - 20 };
+            // Quarter pixels, so centres also land exactly on edges.
+            let mut coordinate = |span: u32, far: bool| if far { rng.below(64_000) as f32 / 4.0 - 8000.0 } else { rng.below(span * 4 + 160) as f32 / 4.0 - 20.0 };
             for i in 0..220u32 {
                 let far = i % 23 == 0;
                 let v = [(); 3].map(|_| (coordinate(pw, far), coordinate(ph, far)));
@@ -397,9 +398,9 @@ mod tests {
                 g.fill_triangle(v, 1 + (i % 250) as u8, protect);
             }
             // Slivers and shared edges: a fan around one point leaves no gap and no pixel drawn twice.
-            let fan = [(20, 20), (150, 31), (140, 170), (15, 190), (2, 100)];
+            let fan = [(20.25, 20.0), (150.5, 31.75), (140.0, 170.3), (15.0, 190.0), (2.6, 100.5)];
             for i in 0..fan.len() {
-                g.fill_triangle([(80, 100), fan[i], fan[(i + 1) % fan.len()]], 200 + i as u8, Protect::Respect);
+                g.fill_triangle([(80.5, 100.25), fan[i], fan[(i + 1) % fan.len()]], 200 + i as u8, Protect::Respect);
             }
             g.overlay_fill(Rect::new(101, 90, 1, 1), 1);
             let (f, got) = show(&mut p, &mut g);

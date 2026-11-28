@@ -7,13 +7,9 @@ use std::vec::Vec;
 
 fn caster(shape: u8) -> Caster {
     Caster {
-        center: Vec3 {
-            x: 0,
-            y: 30,
-            z: 480,
-        },
-        half_x: 80,
-        half_z: 100,
+        center: Vec3::new(0.0, 30.0, 480.0),
+        half_x: 80.0,
+        half_z: 100.0,
         shape,
     }
 }
@@ -21,21 +17,9 @@ fn caster(shape: u8) -> Caster {
 fn base(renderer: &mut Renderer, count: usize) {
     for _ in 0..count {
         renderer.triangle(
-            Vec3 {
-                x: 0,
-                y: 20,
-                z: 128,
-            },
-            Vec3 {
-                x: 20,
-                y: -20,
-                z: 128,
-            },
-            Vec3 {
-                x: -20,
-                y: -20,
-                z: 128,
-            },
+            Vec3::new(0.0, 20.0, 128.0),
+            Vec3::new(20.0, -20.0, 128.0),
+            Vec3::new(-20.0, -20.0, 128.0),
             5,
             0,
         );
@@ -75,35 +59,37 @@ fn shift_outlines_exactly_preserve_baked_template_scaling_and_heading() {
         [(0, 64), (64, 0), (0, -64), (-64, 0), (0, 0), (0, 0)],
         [(-64, 64), (64, 64), (64, -64), (-64, -64), (0, 0), (0, 0)],
     ];
-    for extent in 1..=4096 {
+    // The footprint ratios are exact binary fractions (n/64), so whole
+    // extents reproduce the template exactly; fractional extents to rounding.
+    let extents = (1..=4096).map(|e| e as f32).chain([0.25, 3.7, 99.125, 1234.567, 4095.99]);
+    for extent in extents {
+        let exact = extent.fract() == 0.0;
         for family in 1..=4 {
             for heading in 0..4 {
                 let source = Caster {
                     half_x: extent,
-                    half_z: 4097 - extent,
+                    half_z: 4097.0 - extent,
                     shape: family | heading << 4,
                     ..caster(family)
                 };
-                let (actual, len) = footprint(source, -145);
+                let (actual, len) = footprint(source, -145.0);
                 assert_eq!(len, if family < 3 { 6 } else { 4 });
                 for index in 0..len {
                     let (a, b) = TEMPLATES[family as usize - 1][index];
-                    let x = (a as i32 * source.half_x as i32 / 64) as i16;
-                    let z = (b as i32 * source.half_z as i32 / 64) as i16;
+                    let x = a as f32 * source.half_x / 64.0;
+                    let z = b as f32 * source.half_z / 64.0;
                     let (x, z) = match heading {
                         1 => (z, -x),
                         2 => (-x, -z),
                         3 => (-z, x),
                         _ => (x, z),
                     };
-                    assert_eq!(
-                        actual[index],
-                        Vec3 {
-                            x,
-                            y: -145,
-                            z: 480 + z
-                        }
-                    );
+                    let expected = Vec3::new(x, -145.0, 480.0 + z);
+                    if exact {
+                        assert_eq!(actual[index], expected);
+                    } else {
+                        crate::assert_vec_near!(actual[index], expected, 1e-3);
+                    }
                 }
             }
         }
@@ -112,7 +98,7 @@ fn shift_outlines_exactly_preserve_baked_template_scaling_and_heading() {
 
 #[test]
 fn casters_at_or_below_the_plane_emit_nothing() {
-    for y in [-106, -105] {
+    for y in [-106.0, -105.0] {
         let mut renderer = Renderer::new();
         let mut frame = ShadowFrame::new();
         frame.push_caster(Caster {
@@ -122,7 +108,7 @@ fn casters_at_or_below_the_plane_emit_nothing() {
             },
             ..caster(1)
         });
-        frame.render(&mut renderer, -105, 11);
+        frame.render(&mut renderer, -105.0, 11);
         assert_eq!(
             (
                 frame.shadow_commands(),
@@ -139,13 +125,13 @@ fn capacity_failure_rolls_back_the_entire_silhouette_even_after_near_clipping() 
     for source in [
         caster(1),
         Caster {
-            center: Vec3 { x: 0, y: 30, z: 10 },
-            half_x: 8,
-            half_z: 12,
+            center: Vec3::new(0.0, 30.0, 10.0),
+            half_x: 8.0,
+            half_z: 12.0,
             shape: 4,
         },
     ] {
-        let plane = if source.center.z == 10 { -2 } else { -105 };
+        let plane = if source.center.z == 10.0 { -2.0 } else { -105.0 };
         let mut reference = Renderer::new();
         let mut frame = ShadowFrame::new();
         frame.push_caster(source);
@@ -184,7 +170,7 @@ fn fixed_ink_overlap_is_idempotent_and_does_not_need_receivers() {
         for _ in 0..copies {
             frame.push_caster(caster(1));
         }
-        frame.render(&mut renderer, -105, color);
+        frame.render(&mut renderer, -105.0, color);
         assert_eq!(frame.omitted_casters(), 0);
         pixels(&renderer)
     };
@@ -200,15 +186,23 @@ fn invalid_descriptors_and_full_caster_pool_are_bounded() {
     let mut frame = ShadowFrame::new();
     for bad in [
         Caster {
-            half_x: 0,
+            half_x: 0.0,
             ..caster(1)
         },
         Caster {
-            half_z: -1,
+            half_z: -1.0,
             ..caster(1)
         },
         Caster {
-            half_x: 4097,
+            half_x: 4097.0,
+            ..caster(1)
+        },
+        Caster {
+            half_z: 4096.5,
+            ..caster(1)
+        },
+        Caster {
+            half_x: f32::NAN,
             ..caster(1)
         },
         caster(0),

@@ -4,7 +4,7 @@ fn encounter() -> Game {
     let mut game = Game::new();
     game.reset_scene(Mode::Playing, 17, SPACE_BOSS_START_TICKS);
     game.boss_started = true;
-    game.bosses[0].pos.z = 680;
+    game.bosses[0].pos.z = 680.0;
     game
 }
 
@@ -18,7 +18,7 @@ fn finish_wave(game: &mut Game) {
 }
 
 fn settle(game: &mut Game) {
-    while game.boss_split_ticks != 0 {
+    while game.boss_split_ticks != 0.0 {
         game.advance_boss_split();
     }
 }
@@ -40,7 +40,7 @@ fn shoot(game: &mut Game, bank: &AssetBank<'_>, index: usize, part: u8, damage: 
     let target = game.bosses[index].part_position(part, game.boss_divisor());
     game.shots[0] = Shot {
         pos: Vec3 {
-            z: target.z - 48,
+            z: target.z - 48.0,
             ..target
         },
         kind: 1,
@@ -58,7 +58,7 @@ fn last_core_encounter(stage: u8, wave: u8, lives: u8) -> Game {
         let mut game = Game::new();
         game.reset_scene(Mode::Playing, stage, SECTION_TICKS);
         game.boss_started = true;
-        game.bosses[0].pos.z = 680;
+        game.bosses[0].pos.z = 680.0;
         game
     };
     let last = game.boss_count() - 1;
@@ -71,8 +71,8 @@ fn last_core_encounter(stage: u8, wave: u8, lives: u8) -> Game {
     game.bombs = 1;
     game.lives = lives;
     game.score = 77;
-    game.invulnerability = 0;
-    game.roll_ticks = 0;
+    game.invulnerability = 0.0;
+    game.roll_ticks = 0.0;
     game.presentation_event = PresentationEvent::None;
     while game.pop_audio().is_some() {}
     game
@@ -81,7 +81,7 @@ fn last_core_encounter(stage: u8, wave: u8, lives: u8) -> Game {
 fn core_shot(game: &Game, index: usize, kind: u8) -> Shot {
     let target = game.bosses[index].part_position(2, game.boss_divisor());
     Shot {
-        pos: Vec3 { z: target.z - if kind == 3 { 32 } else { 48 }, ..target },
+        pos: Vec3 { z: target.z - if kind == 3 { 32.0 } else { 48.0 }, ..target },
         kind,
         damage: 4,
         ..Shot::EMPTY
@@ -90,7 +90,7 @@ fn core_shot(game: &Game, index: usize, kind: u8) -> Shot {
 
 fn lethal_hostile_shot(game: &Game) -> Shot {
     Shot {
-        pos: Vec3 { z: PLAYER_Z + 18, ..game.player },
+        pos: Vec3 { z: PLAYER_Z + 18.0, ..game.player },
         kind: 2,
         damage: 6,
         ..Shot::EMPTY
@@ -113,14 +113,14 @@ fn final_core_kills_retire_later_hostile_shots_before_they_can_take_a_life() {
                     "stage {stage}, wave {wave}, lives {lives}, projectile {kind}");
                 assert_eq!((game.shield, game.bombs), (100, 3));
                 assert_eq!(game.presentation_event, PresentationEvent::None);
-                assert_eq!(game.invulnerability, 0);
+                assert_eq!(game.invulnerability, 0.0);
                 assert!(game.shots.iter().all(|shot| shot.kind == 0));
                 assert_eq!(game.pop_audio().unwrap().effect, Effect::BossExplosion);
                 assert!(game.pop_audio().is_none());
                 let splitting = stage == 17 && wave < 2;
                 assert_eq!(game.boss_defeated, !splitting);
                 assert_eq!(game.boss_phase, wave + u8::from(splitting));
-                assert_eq!(game.boss_split_ticks, if splitting { 50 } else { 0 });
+                assert_eq!(game.boss_split_ticks, if splitting { 50.0 } else { 0.0 });
                 let score = if splitting { 77 } else { 77 + units(5000) };
                 assert_eq!(game.score, score);
                 game.shield = 73;
@@ -161,7 +161,7 @@ fn destroying_one_child_does_not_retire_shots_while_another_core_lives() {
         game.update_shots(&bank);
         assert_eq!((game.bosses[0].core, game.bosses[game.boss_count() - 1].core), (0, 1));
         assert_eq!((game.mode, game.lives), (Mode::Respawning, 1));
-        assert_eq!((game.boss_phase, game.boss_split_ticks, game.score), (wave, 0, 77));
+        assert_eq!((game.boss_phase, game.boss_split_ticks, game.score), (wave, 0.0, 77));
         assert!(!game.boss_defeated);
     }
 }
@@ -175,15 +175,15 @@ fn later_friendly_projectiles_cannot_damage_newly_split_guardians() {
         game.shots[0] = core_shot(&game, game.boss_count() - 1, 1);
         // Aim at a reactor in the next wave's initial parent position.
         let parent = game.bosses[0];
-        let target = parent.part_position(0, 1 << (wave + 2));
+        let target = parent.part_position(0, (1u32 << (wave + 2)) as f32);
         game.shots[1] = Shot {
-            pos: Vec3 { z: target.z - 48, ..target },
+            pos: Vec3 { z: target.z - 48.0, ..target },
             kind: 1,
             damage: 255,
             ..Shot::EMPTY
         };
         game.update_shots(&bank);
-        assert_eq!((game.boss_phase, game.boss_split_ticks), (wave + 1, 50));
+        assert_eq!((game.boss_phase, game.boss_split_ticks), (wave + 1, 50.0));
         let health = (BOSS_SIDE_HP >> (wave + 1), BOSS_SIDE_HP >> (wave + 1), BOSS_CORE_HP >> (wave + 1));
         assert!(game.bosses[..game.boss_count()].iter().all(|&boss| hp(boss) == health));
         assert!(game.shots.iter().all(|shot| shot.kind == 0));
@@ -214,7 +214,7 @@ fn guardian_waves_have_exact_original_half_and_quarter_health() {
         assert_eq!(total, 200);
         if phase < 2 {
             finish_wave(&mut game);
-            assert_eq!(game.boss_split_ticks, 50);
+            assert_eq!(game.boss_split_ticks, 50.0);
             settle(&mut game);
         }
     }
@@ -232,7 +232,7 @@ fn each_child_requires_its_own_two_reactors_before_core_damage() {
     shoot(&mut game, &bank, 1, 2, 4);
     assert_eq!(hp(game.bosses[0]), (0, 0, 26));
     assert_eq!(hp(game.bosses[1]), (0, 10, 30));
-    assert_eq!((game.bosses[0].flash, game.bosses[1].flash), (21, 0));
+    assert_eq!((game.bosses[0].flash, game.bosses[1].flash), (21.0, 0.0));
     shoot(&mut game, &bank, 1, 1, 10);
     assert_eq!(hp(game.bosses[1]), (0, 0, 30));
     shoot(&mut game, &bank, 1, 2, 4);
@@ -255,12 +255,12 @@ fn four_children_wait_for_both_medium_guardians_to_die() {
     game.bombs = 1;
     let parents = [game.bosses[0].pos, game.bosses[1].pos];
     shoot(&mut game, &bank, 0, 2, 4);
-    assert_eq!((game.boss_phase, game.boss_split_ticks), (1, 0));
+    assert_eq!((game.boss_phase, game.boss_split_ticks), (1, 0.0));
     assert_eq!((game.bosses[0].core, game.bosses[1].core), (0, 4));
     assert_eq!((game.shield, game.bombs, game.score), (12, 1, 0));
     assert!(!game.boss_defeated);
     shoot(&mut game, &bank, 1, 2, 4);
-    assert_eq!((game.boss_phase, game.boss_split_ticks), (2, 50));
+    assert_eq!((game.boss_phase, game.boss_split_ticks), (2, 50.0));
     assert_eq!((game.shield, game.bombs, game.score), (100, 3, 0));
     for (index, boss) in game.bosses.iter().enumerate() {
         assert_eq!(boss.pos, parents[index & 1]);
@@ -270,26 +270,10 @@ fn four_children_wait_for_both_medium_guardians_to_die() {
     assert_eq!(
         game.bosses.map(|boss| boss.pos),
         [
-            Vec3 {
-                x: -55,
-                y: -40,
-                z: 500
-            },
-            Vec3 {
-                x: 55,
-                y: -40,
-                z: 500
-            },
-            Vec3 {
-                x: -55,
-                y: 40,
-                z: 500
-            },
-            Vec3 {
-                x: 55,
-                y: 40,
-                z: 500
-            },
+            Vec3::new(-55.0, -40.0, 500.0),
+            Vec3::new(55.0, -40.0, 500.0),
+            Vec3::new(-55.0, 40.0, 500.0),
+            Vec3::new(55.0, 40.0, 500.0),
         ]
     );
 }
@@ -321,7 +305,7 @@ fn splitting_pauses_combat_for_fifty_ticks_but_keeps_flight_and_refills_only_onc
     game.tick(&segment, &bank);
     // The initiating frame clears its freshly fired laser and starts a full
     // fifty-tick pause; it must not consume the first interpolation tick.
-    assert_eq!(game.boss_split_ticks, 50);
+    assert_eq!(game.boss_split_ticks, 50.0);
     assert_eq!(game.stage_ticks, transition_stage_ticks);
     assert_eq!(
         (game.shield, game.bombs, game.score, game.lives),
@@ -335,11 +319,11 @@ fn splitting_pauses_combat_for_fifty_ticks_but_keeps_flight_and_refills_only_onc
     let stage_ticks = game.stage_ticks;
     let start = game.player;
     for remaining in (1..=50).rev() {
-        assert_eq!(game.boss_split_ticks, remaining);
+        assert_eq!(game.boss_split_ticks, remaining as f32);
         let target = game.bosses[0].part_position(0, game.boss_divisor());
         assert!(game
             .hit_boss(
-                target.z - 48,
+                target.z - 48.0,
                 &Shot {
                     pos: target,
                     kind: 1,
@@ -360,26 +344,18 @@ fn splitting_pauses_combat_for_fifty_ticks_but_keeps_flight_and_refills_only_onc
         assert_eq!(hp(game.bosses[0]), (20, 20, 60));
         assert_eq!(hp(game.bosses[1]), (20, 20, 60));
     }
-    assert_eq!(game.boss_split_ticks, 0);
+    assert_eq!(game.boss_split_ticks, 0.0);
     assert!(game.player.x > start.x);
     assert_eq!(
         game.bosses[0].pos,
-        Vec3 {
-            x: -74,
-            y: 0,
-            z: 500
-        }
+        Vec3::new(-74.0, 0.0, 500.0)
     );
     assert_eq!(
         game.bosses[1].pos,
-        Vec3 {
-            x: 74,
-            y: 0,
-            z: 500
-        }
+        Vec3::new(74.0, 0.0, 500.0)
     );
     game.tick(&segment, &bank);
-    assert_eq!(game.stage_ticks, stage_ticks + 1);
+    assert_eq!(game.stage_ticks, stage_ticks + 1.0);
     assert!(game.shots.iter().any(|shot| shot.kind == 1));
 }
 
@@ -418,14 +394,14 @@ fn a_bomb_killing_both_medium_cores_cannot_damage_the_new_wave() {
             game.bombs,
             game.score
         ),
-        (2, 50, 3, 0)
+        (2, 50.0, 3, 0)
     );
     assert!(game.bosses.iter().all(|&boss| hp(boss) == (10, 10, 30)));
     let before = game.bosses;
     game.bomb(&bank);
     game.check_boss_death();
     assert_eq!(game.bosses, before);
-    assert_eq!((game.boss_split_ticks, game.bombs, game.score), (50, 3, 0));
+    assert_eq!((game.boss_split_ticks, game.bombs, game.score), (50.0, 3, 0));
 }
 
 #[test]
@@ -434,21 +410,21 @@ fn damage_flashes_recover_independently_for_each_child() {
     let bank = AssetBank::new(&bytes).unwrap();
     let mut game = phase(2);
     shoot(&mut game, &bank, 1, 0, 1);
-    assert_eq!(game.bosses.map(|boss| boss.flash), [0, 21, 0, 0]);
+    assert_eq!(game.bosses.map(|boss| boss.flash), [0.0, 21.0, 0.0, 0.0]);
     game.prepare_damage_feedback_frame();
-    game.ticks += 5;
+    game.ticks += 5.0;
     game.prepare_damage_feedback_frame();
     shoot(&mut game, &bank, 2, 1, 1);
-    assert_eq!(game.bosses.map(|boss| boss.flash), [0, 15, 21, 0]);
-    game.ticks += 5;
+    assert_eq!(game.bosses.map(|boss| boss.flash), [0.0, 15.0, 21.0, 0.0]);
+    game.ticks += 5.0;
     game.prepare_damage_feedback_frame();
-    assert_eq!(game.bosses.map(|boss| boss.flash), [0, 10, 20, 0]);
-    game.ticks += 10;
+    assert_eq!(game.bosses.map(|boss| boss.flash), [0.0, 10.0, 20.0, 0.0]);
+    game.ticks += 10.0;
     game.prepare_damage_feedback_frame();
-    assert_eq!(game.bosses.map(|boss| boss.flash), [0, 0, 10, 0]);
+    assert_eq!(game.bosses.map(|boss| boss.flash), [0.0, 0.0, 10.0, 0.0]);
     shoot(&mut game, &bank, 2, 1, 1);
     shoot(&mut game, &bank, 1, 0, 1);
-    assert_eq!(game.bosses.map(|boss| boss.flash), [0, 21, 10, 0]);
+    assert_eq!(game.bosses.map(|boss| boss.flash), [0.0, 21.0, 10.0, 0.0]);
 }
 
 #[test]
@@ -457,29 +433,25 @@ fn respawning_during_either_child_phase_restores_the_original_guardian() {
         for splitting in [false, true] {
             let mut game = phase(current_phase);
             game.score = 1234;
-            game.boss_split_ticks = if splitting { 25 } else { 0 };
+            game.boss_split_ticks = if splitting { 25.0 } else { 0.0 };
             game.bosses[0].core = 1;
-            game.bosses[0].flash = 21;
+            game.bosses[0].flash = 21.0;
             game.shield = 1;
-            game.invulnerability = 0;
+            game.invulnerability = 0.0;
             game.damage_player(1);
             assert_eq!(game.mode, Mode::Respawning);
             game.respawn();
             assert_eq!(
                 (game.boss_phase, game.boss_split_ticks, game.stage_ticks),
-                (0, 0, 0)
+                (0, 0.0, 0.0)
             );
             assert!(!game.boss_started && !game.boss_defeated);
             assert_eq!(hp(game.bosses[0]), (40, 40, 120));
             assert_eq!(
                 game.bosses[0].pos,
-                Vec3 {
-                    x: 0,
-                    y: 0,
-                    z: 1800
-                }
+                Vec3::new(0.0, 0.0, 1800.0)
             );
-            assert_eq!(game.bosses.map(|boss| boss.flash), [0; 4]);
+            assert_eq!(game.bosses.map(|boss| boss.flash), [0.0; 4]);
             assert!(game.bosses[1..].iter().all(|boss| boss.core == 0));
             assert_eq!((game.score, game.lives), (1234, 2));
         }

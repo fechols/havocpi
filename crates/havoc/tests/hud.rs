@@ -41,10 +41,10 @@ fn state(mode: Mode) -> Hud {
         score: 12345,
         distance: 1000,
         section: 0,
-        roll_ticks: 0,
+        roll_ticks: 0.0,
         boss_shield: 0,
         boss_kind: 0,
-        victory_ticks: 0,
+        victory_ticks: 0.0,
     }
 }
 
@@ -255,7 +255,7 @@ fn victory_reveal_hides_all_hud_and_cockpit_until_arrival() {
     let mut status = state(Mode::Victory);
     status.boss_shield = 100;
     status.distance = 0;
-    for tick in [0, 1, 100, REVEAL_TICKS - 1] {
+    for tick in [0.0, 1.0, 100.0, REVEAL_TICKS - 1.0] {
         status.victory_ticks = tick;
         let pixels = frame(&status, 0);
         assert_eq!(&pixels[..1280], &[0; 1280]);
@@ -491,9 +491,9 @@ fn every_crossing_keeps_the_outgoing_name_until_arrival_and_keeps_the_entry_bann
     use havoc::game::{Game, TRANSITION_TICKS};
     for section in 0..SEGMENT_COUNT - 1 {
         for tick in [
-            0,
-            TRANSITION_TICKS / 2,
-            TRANSITION_TICKS - 1,
+            0.0,
+            TRANSITION_TICKS / 2.0,
+            TRANSITION_TICKS - 1.0,
             TRANSITION_TICKS,
         ] {
             let status = Game::preview_transition(section, tick).hud();

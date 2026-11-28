@@ -38,17 +38,26 @@ impl Gsp {
     }
 
     /// Fills the triangle `v` with `color` (not TIGA: the A2410's `fill_polygon` kept to three vertices,
-    /// with H.A.V.O.C.'s fill rule, `op::triangle_covers`). Vertices are whole pixels within +-8192 of the
-    /// screen; `protect` is honoured under `Ppop::Replace` only.
-    pub fn fill_triangle(&mut self, v: [(i32, i32); 3], color: u8, protect: Protect) {
+    /// with H.A.V.O.C.'s fill rule, `op::triangle_covers`). Vertices are in pixels, to any fraction;
+    /// `protect` is honoured under `Ppop::Replace` only.
+    pub fn fill_triangle(&mut self, v: [(f32, f32); 3], color: u8, protect: Protect) {
+        if v.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+            return;
+        }
         let (ox, oy) = self.env.origin;
-        let (x0, x1) = (v[0].0.min(v[1].0).min(v[2].0), v[0].0.max(v[1].0).max(v[2].0));
-        let (y0, y1) = (v[0].1.min(v[1].1).min(v[2].1), v[0].1.max(v[1].1).max(v[2].1));
+        // The pixels whose centres the triangle's bounds contain, kept within reach of the clip.
+        let bound = |lo: f32, hi: f32| ((lo - 0.5).ceil().max(-65_536.0) as i32, ((hi - 0.5).ceil().min(65_536.0) as i32));
+        let (x0, x1) = bound(v[0].0.min(v[1].0).min(v[2].0), v[0].0.max(v[1].0).max(v[2].0));
+        let (y0, y1) = bound(v[0].1.min(v[1].1).min(v[2].1), v[0].1.max(v[1].1).max(v[2].1));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
         let c = self.clipped(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32);
         self.count(c.w * c.h);
         if !c.is_empty() {
             let env = self.env;
-            self.record(ImageCmd::triangle(c, v.map(|p| (p.0 + ox, p.1 + oy)), color, protect, &env));
+            let shifted = v.map(|p| (p.0 + ox as f32, p.1 + oy as f32));
+            self.record(ImageCmd::triangle(c, shifted, color, protect, &env));
         }
     }
 
@@ -209,30 +218,55 @@ mod tests {
 
     #[test]
     fn triangles_record_their_clipped_bounds_and_follow_the_span_rule() {
-        use crate::op::triangle_covers;
+        use crate::op::{edge, triangle_covers};
         let mut g = card();
         g.env.origin = (10, 20);
         g.env.clip = Rect::new(10, 20, 160, 200);
-        g.fill_triangle([(-5, 0), (8, 0), (0, 6)], 3, Protect::Set);
-        g.fill_triangle([(0, 0), (4, 0), (2, 0)], 3, Protect::Keep);
+        g.fill_triangle([(-5.0, 0.0), (8.0, 0.0), (0.0, 6.0)], 3, Protect::Set);
+        g.fill_triangle([(0.0, 0.0), (4.0, 0.0), (2.0, 0.25)], 3, Protect::Keep);
         let f = g.take_frame();
-        assert_eq!(f.image_cmds.len(), 1, "a triangle without height records nothing");
+        assert_eq!(f.image_cmds.len(), 1, "a triangle no row centre crosses records nothing");
         let c = f.image_cmds[0];
         assert_eq!((c.kind, c.rect, c.fcolor, c.protect), (ImageKind::Triangle, Rect::new(10, 20, 8, 6), 3, Protect::Set));
-        assert_eq!(c.tri, [(5, 20), (18, 20), (10, 26)], "the vertices move with the origin and are not clipped");
-        assert_eq!(&c.words()[10..], &[5, 20, 18, 20, 10, 26]);
+        assert_eq!(c.tri, [(5.0, 20.0), (18.0, 20.0), (10.0, 26.0)], "the vertices move with the origin and are not clipped");
+        assert_eq!(&c.words()[10..], &[5.0f32, 20.0, 18.0, 20.0, 10.0, 26.0].map(f32::to_bits));
         // A right triangle (0,0) (4,0) (0,4): row y's right edge is at 3.5 - y, and a centre on it is outside.
-        let t = [(0, 0), (4, 0), (0, 4)];
-        let row = |y: i32| (0..5).filter(|&x| triangle_covers(&t, x, y)).collect::<Vec<i32>>();
-        assert_eq!((row(0), row(1), row(2), row(3), row(4)), (vec![0, 1, 2], vec![0, 1], vec![0], vec![], vec![]));
+        let t = [(0.0, 0.0), (4.0, 0.0), (0.0, 4.0)];
+        let row = |t: &[(f32, f32); 3], y: i32| (-1..5).filter(|&x| triangle_covers(t, x, y)).collect::<Vec<i32>>();
+        assert_eq!((row(&t, 0), row(&t, 1), row(&t, 2), row(&t, 3), row(&t, 4)), (vec![0, 1, 2], vec![0, 1], vec![0], vec![], vec![]));
         assert!(!triangle_covers(&t, -1, 0) && !triangle_covers(&t, 0, -1));
-        // Two triangles sharing the diagonal of a square cover every pixel once, in either winding.
-        let (lower, upper) = ([(0, 0), (4, 4), (0, 4)], [(0, 0), (4, 0), (4, 4)]);
-        let flipped = [upper[0], upper[2], upper[1]];
+        // A centre on a horizontal edge belongs to the triangle below it: (0.5, 0.5) to (3.5, 2.5).
+        let top = [(0.5, 0.5), (3.5, 0.5), (0.5, 2.5)];
+        assert_eq!(row(&top, 0), vec![0, 1, 2], "the top edge is inside");
+        let bottom = [(0.5, 0.5), (3.5, 2.5), (0.5, 2.5)];
+        assert_eq!(row(&bottom, 2), Vec::<i32>::new(), "the bottom edge is outside");
+        // A sub-pixel shift moves the coverage: the same triangle a third of a pixel to the right.
+        let shifted = [(0.34, 0.0), (4.34, 0.0), (0.34, 4.0)];
+        assert_eq!(row(&shifted, 0), vec![0, 1, 2, 3]);
+        // Triangles sharing an edge cover every pixel once, in either winding and at any slope.
+        let mut seed = 0x1234_5678u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32 * 24.0 - 4.0
+        };
+        for _ in 0..200 {
+            let (p, q, r, s) = ((next(), next()), (next(), next()), (next(), next()), (next(), next()));
+            let (one, two) = ([p, q, r], [q, p, s]);
+            let opposite = (edge(p, q, r) > 0.0) != (edge(p, q, s) > 0.0);
+            for y in -4..20 {
+                for x in -4..20 {
+                    let (a, b) = (triangle_covers(&one, x, y), triangle_covers(&two, x, y));
+                    if opposite {
+                        assert!(!(a && b), "({x}, {y}) is covered twice by {one:?} and {two:?}");
+                    }
+                    assert_eq!(a, triangle_covers(&[one[0], one[2], one[1]], x, y));
+                }
+            }
+        }
+        let (lower, upper) = ([(0.0, 0.0), (4.0, 4.0), (0.0, 4.0)], [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0)]);
         for y in 0..4 {
             for x in 0..4 {
                 assert!(triangle_covers(&lower, x, y) != triangle_covers(&upper, x, y), "({x}, {y}) belongs to exactly one half");
-                assert_eq!(triangle_covers(&upper, x, y), triangle_covers(&flipped, x, y));
             }
         }
     }

@@ -206,7 +206,7 @@ fn every_attract_wake_input_is_consumed_and_a_fresh_fire_starts_a_clean_run() {
         assert_eq!(game.hud().bombs, 3);
         assert_eq!(game.hud().lives, 3);
         assert_eq!(game.hud().charge, 0);
-        assert_eq!(game.hud().roll_ticks, 0);
+        assert_eq!(game.hud().roll_ticks, 0.0);
         assert!(effects(&mut game).is_empty());
         advance(&mut game, &sections, 1);
         assert_eq!(effects(&mut game), [Effect::Fire]);
@@ -407,7 +407,7 @@ fn double_tap_boundaries_survive_timestamp_wrap_and_delayed_simulation() {
                         (g.hud().bombs, g.hud().roll_ticks),
                         (
                             if bits == FIRE && accepted { 2 } else { 3 },
-                            if bits != FIRE && accepted { 25 } else { 0 },
+                            if bits != FIRE && accepted { 25.0 } else { 0.0 },
                         ),
                         "bits={bits}, first_at={first_at}, gap={gap}, delayed={delayed}"
                     );
@@ -472,21 +472,21 @@ fn rolls_last_half_a_second_and_cannot_restart_inside_cooldown() {
     input(&mut g, 0, 120);
     input(&mut g, LEFT, 350);
     g.tick(&s, &test_bank(g.segment_index()));
-    assert_eq!(g.hud().roll_ticks, 25);
+    assert_eq!(g.hud().roll_ticks, 25.0);
     for i in 1..=25 {
         input(&mut g, LEFT, 350 + i * 20);
         g.tick(&s, &test_bank(g.segment_index()));
     }
     assert_eq!(
         g.hud().roll_ticks,
-        0,
+        0.0,
         "holding a direction cannot repeat a roll"
     );
     input(&mut g, RIGHT, 870);
     input(&mut g, 0, 880);
     input(&mut g, RIGHT, 890);
     g.tick(&s, &test_bank(g.segment_index()));
-    assert_eq!(g.hud().roll_ticks, 0);
+    assert_eq!(g.hud().roll_ticks, 0.0);
     for i in 1..=25 {
         input(&mut g, 0, 890 + i * 20);
         g.tick(&s, &test_bank(g.segment_index()));
@@ -495,7 +495,7 @@ fn rolls_last_half_a_second_and_cannot_restart_inside_cooldown() {
     input(&mut g, 0, 1430);
     input(&mut g, RIGHT, 1450);
     g.tick(&s, &test_bank(g.segment_index()));
-    assert_eq!(g.hud().roll_ticks, 25);
+    assert_eq!(g.hud().roll_ticks, 25.0);
 }
 
 #[test]
@@ -646,7 +646,7 @@ fn chase_camera_translates_foreground_without_moving_world_geometry_or_backdrop(
         let shifted = if index >= title_geometry.0.len() - 14 {
             vertices
         } else {
-            vertices.map(|p| Vec3 { y: p.y - 40, ..p })
+            vertices.map(|p| Vec3 { y: p.y - 40.0, ..p })
         };
         assert_eq!(playing_geometry.0[index], (shifted, color, flags));
     }
@@ -655,10 +655,10 @@ fn chase_camera_translates_foreground_without_moving_world_geometry_or_backdrop(
         &mut world_ship,
         &bank,
         PLAYER,
-        Vec3 { x: 0, y: 0, z: 180 },
-        0,
-        0,
-        0,
+        Vec3::new(0.0, 0.0, 180.0),
+        0.0,
+        0.0,
+        0.0,
         false,
     );
     for face in &mut world_ship.0 {
@@ -685,6 +685,7 @@ fn chase_camera_reveals_carrier_and_keeps_controlled_hull_on_screen() {
         projection::project,
         Vec3,
     };
+    use havoc::game::flight::{BANK_STICK, EDGE_X, EDGE_Y, PITCH_MAX};
     let bank = test_bank(11);
     let carrier_bytes = baked_assets::segment_bank(11);
     let carrier_segment = Segment::new(&carrier_bytes).unwrap();
@@ -704,7 +705,7 @@ fn chase_camera_reveals_carrier_and_keeps_controlled_hull_on_screen() {
             .iter()
             .flat_map(|face| face.0)
             .map(|p| project(p).1)
-            .fold((i16::MAX, i16::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)))
+            .fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)))
     };
     let player_y = bounds(&geometry.0[..ship_faces]);
     let target_y =
@@ -713,15 +714,16 @@ fn chase_camera_reveals_carrier_and_keeps_controlled_hull_on_screen() {
         player_y.0 > target_y.1,
         "player {player_y:?} must not conceal carrier {target_y:?}"
     );
-    assert!(player_y.0 >= 120 && player_y.1 <= 145);
+    assert!(player_y.0 >= 120.0 && player_y.1 <= 145.0);
 
     let bytes = segment_bytes();
     let segment = Segment::new(&bytes).unwrap();
     let bank = test_bank(0);
     for direction in [UP, DOWN, UP | LEFT, UP | RIGHT, DOWN | LEFT, DOWN | RIGHT] {
         let mut game = started(&segment);
-        // The flight model settles exactly on the arena corner within 120
-        // ticks: velocity zero, the held stick's 12/256-turn bank (none for
+        // The flight model reaches the arena corner (snapping onto the walls)
+        // and settles its attitude exactly within 150 ticks: velocity zero, the
+        // held stick's 12/256-turn bank (none for
         // a pure climb or dive), and the commanded climb or dive held as
         // 11/256 of a turn of pitch.
         for tick in 1..=150 {
@@ -731,33 +733,29 @@ fn chase_camera_reveals_carrier_and_keeps_controlled_hull_on_screen() {
         let mut geometry = CapturedGeometry::default();
         game.render(&mut geometry, &bank, &segment);
         let (world_y, pitch) = if direction & UP != 0 {
-            (65, (-11i8) as u8)
+            (EDGE_Y, -PITCH_MAX)
         } else {
-            (-65, 11)
+            (-EDGE_Y, PITCH_MAX)
         };
         let (world_x, roll) = if direction & LEFT != 0 {
-            (-100, 12u8)
+            (-EDGE_X, BANK_STICK)
         } else if direction & RIGHT != 0 {
-            (100, (-12i8) as u8)
+            (EDGE_X, -BANK_STICK)
         } else {
-            (0, 0)
+            (0.0, 0.0)
         };
         let mut expected = CapturedGeometry::default();
         emit_mesh(
             &mut expected,
             &bank,
             PLAYER,
-            Vec3 {
-                x: world_x,
-                y: world_y,
-                z: 180,
-            },
-            0,
+            Vec3::new(world_x, world_y, 180.0),
+            0.0,
             pitch,
             roll,
             false,
         );
-        let eye_y = 40 + world_y / 4;
+        let eye_y = 40.0 + world_y / 4.0;
         for face in &mut expected.0 {
             face.0 = face.0.map(|p| Vec3 {
                 y: p.y - eye_y,
@@ -772,7 +770,7 @@ fn chase_camera_reveals_carrier_and_keeps_controlled_hull_on_screen() {
         );
         let y = bounds(&geometry.0[..ship_faces]);
         assert!(
-            y.0 >= 0 && y.1 < 185,
+            y.0 >= 0.0 && y.1 < 185.0,
             "hull touches the cockpit at vertical/banking limit: {y:?}"
         );
     }

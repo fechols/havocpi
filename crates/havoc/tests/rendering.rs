@@ -6,7 +6,7 @@ use havoc::{GeometrySink, Vec3};
 mod baked_assets;
 
 fn v(x: i16, y: i16, z: i16) -> Vec3 {
-    Vec3 { x, y, z }
+    Vec3::new(x.into(), y.into(), z.into())
 }
 
 fn frame(renderer: &Renderer) -> Vec<u8> {
@@ -47,7 +47,9 @@ fn adjacent_triangles_cover_rectangle_without_cracks_or_spill() {
     let pixels = frame(&renderer);
     for y in 0..200 {
         for x in 0..160 {
-            let expected = if (60..100).contains(&x) && (66..133).contains(&y) {
+            // Corners project to x 60..100 and y 66.75..133.25 (no rounding):
+            // a pixel is covered when its centre lies inside.
+            let expected = if (60..100).contains(&x) && (67..133).contains(&y) {
                 5
             } else {
                 0
@@ -64,9 +66,9 @@ fn near_plane_clips_and_backfaces_are_culled() {
     // two leave a triangle. Reversing any case must cull every output piece.
     for (points, commands) in [
         ([v(-32, -32, 128), v(0, 32, 128), v(32, -32, 128)], 1),
-        ([v(-16, -16, NEAR / 2), v(0, 16, 64), v(16, -16, 64)], 2),
+        ([Vec3::new(-16.0, -16.0, NEAR / 2.0), v(0, 16, 64), v(16, -16, 64)], 2),
         (
-            [v(-16, -16, NEAR / 2), v(0, 16, 64), v(16, -16, NEAR / 2)],
+            [Vec3::new(-16.0, -16.0, NEAR / 2.0), v(0, 16, 64), Vec3::new(16.0, -16.0, NEAR / 2.0)],
             1,
         ),
     ] {
@@ -84,8 +86,8 @@ fn near_plane_clips_and_backfaces_are_culled() {
     renderer.begin(0);
     renderer.triangle(
         v(-20, -20, 0),
-        v(0, 20, NEAR / 2),
-        v(20, -20, NEAR - 1),
+        Vec3::new(0.0, 20.0, NEAR / 2.0),
+        Vec3::new(20.0, -20.0, NEAR - 1.0),
         2,
         0,
     );
@@ -280,18 +282,14 @@ fn cached_mesh_transforms_match_direct_reference_emissions() {
             7,
         ]);
         let bank = AssetBank::new(&bytes).unwrap();
-        for (yaw, pitch, roll, half) in [(0, 0, 0, false), (128, 0, 0, false), (23, 51, 209, true)]
+        for (yaw, pitch, roll, half) in [(0.0, 0.0, 0.0, false), (128.0, 0.0, 0.0, false), (23.0, 51.0, 209.0, true)]
         {
             let position = v(70, -40, 700);
+            let (yaw, pitch, roll) = (math::turns256(yaw), math::turns256(pitch), math::turns256(roll));
             let matrix = math::RotationMatrix::new(yaw, pitch, roll);
-            let shift = 8 - bank.shift(0) + half as u8;
+            let scale = if half { 0.5 } else { 1.0 };
             let direct = |index| {
-                let rotated = matrix.apply(bank.vertex_bytes(0, index), shift);
-                v(
-                    rotated.x.saturating_add(position.x),
-                    rotated.y.saturating_add(position.y),
-                    rotated.z.saturating_add(position.z),
-                )
+                matrix.apply(bank.vertex(0, index) * scale) + position
             };
             let mut actual = Capture::default();
             emit_mesh(&mut actual, &bank, 0, position, yaw, pitch, roll, half);

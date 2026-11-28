@@ -24,13 +24,67 @@ pub mod shadow;
 pub mod space_dust;
 pub mod transition;
 pub mod victory;
+/// `assert_near!` and `assert_vec_near!`, also for the integration tests.
+#[doc(hidden)]
+pub mod test_util;
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+/// A point or offset in camera or world space: +X right, +Y up, +Z forward, in world units.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 #[repr(C)]
 pub struct Vec3 {
-    pub x: i16,
-    pub y: i16,
-    pub z: i16,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
+
+    #[inline(always)]
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+}
+
+impl core::ops::Add for Vec3 {
+    type Output = Self;
+    #[inline(always)]
+    fn add(self, o: Self) -> Self {
+        Self::new(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+impl core::ops::Sub for Vec3 {
+    type Output = Self;
+    #[inline(always)]
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+impl core::ops::Neg for Vec3 {
+    type Output = Self;
+    #[inline(always)]
+    fn neg(self) -> Self {
+        Self::new(-self.x, -self.y, -self.z)
+    }
+}
+impl core::ops::Mul<f32> for Vec3 {
+    type Output = Self;
+    #[inline(always)]
+    fn mul(self, s: f32) -> Self {
+        Self::new(self.x * s, self.y * s, self.z * s)
+    }
+}
+impl core::ops::AddAssign for Vec3 {
+    #[inline(always)]
+    fn add_assign(&mut self, o: Self) {
+        *self = *self + o;
+    }
+}
+impl core::ops::SubAssign for Vec3 {
+    #[inline(always)]
+    fn sub_assign(&mut self, o: Self) {
+        *self = *self - o;
+    }
 }
 
 // The player, selected ground actors and the Dreadnought preserve coverage
@@ -64,9 +118,9 @@ pub trait GeometrySink {
         bank: &assets::AssetBank<'_>,
         id: u8,
         position: Vec3,
-        yaw: u8,
-        pitch: u8,
-        roll: u8,
+        yaw: f32,
+        pitch: f32,
+        roll: f32,
         half: bool,
     ) where
         Self: Sized,
@@ -75,7 +129,7 @@ pub trait GeometrySink {
     }
 }
 
-/// Emit a compact REU mesh in camera coordinates. Angles wrap in 256 steps.
+/// Emit a mesh in camera coordinates. Angles are in radians.
 /// `half` draws the instance at half size (small debris fragments).
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
@@ -84,9 +138,9 @@ pub fn emit_mesh(
     bank: &assets::AssetBank<'_>,
     id: u8,
     position: Vec3,
-    yaw: u8,
-    pitch: u8,
-    roll: u8,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
     half: bool,
 ) {
     sink.mesh(bank, id, position, yaw, pitch, roll, half);
@@ -101,21 +155,17 @@ pub fn emit_mesh_reference(
     bank: &assets::AssetBank<'_>,
     id: u8,
     position: Vec3,
-    yaw: u8,
-    pitch: u8,
-    roll: u8,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
     half: bool,
 ) {
-    // Every vertex is transformed once into this array; the native build
-    // keeps the array small to spare the 1 KiB software stack and recomputes
-    // the medal's remaining vertices on demand (Victory only).
-    const CACHED_VERTICES: usize = if false { 32 } else { 128 };
-    let mut vertices = [Vec3 { x: 0, y: 0, z: 0 }; CACHED_VERTICES];
+    const CACHED_VERTICES: usize = 128;
+    let mut vertices = [Vec3::ZERO; CACHED_VERTICES];
     let transform = MeshTransform {
         position,
         rotation: math::RotationMatrix::new(yaw, pitch, roll),
-        // Stored coordinates are i8 in units of 1 << shift; the matrix is Q8.
-        shift: 8 - bank.shift(id) + half as u8,
+        scale: if half { 0.5 } else { 1.0 },
         id,
     };
     let coarse = asteroid::coarse(bank, id, position.z, half);
@@ -131,7 +181,7 @@ pub fn emit_mesh_reference(
         } else {
             bank.face(id, face)
         };
-        let mut points = [Vec3 { x: 0, y: 0, z: 0 }; 3];
+        let mut points = [Vec3::ZERO; 3];
         for corner in 0..3 {
             let index = indices[corner];
             points[corner] = if (index as usize) < CACHED_VERTICES {
@@ -147,22 +197,15 @@ pub fn emit_mesh_reference(
 struct MeshTransform {
     position: Vec3,
     rotation: math::RotationMatrix,
-    shift: u8,
+    scale: f32,
     id: u8,
 }
 
-#[inline(never)]
+#[inline(always)]
 fn transformed_mesh_vertex(
     bank: &assets::AssetBank<'_>,
     transform: &MeshTransform,
     index: u8,
 ) -> Vec3 {
-    let v = transform
-        .rotation
-        .apply(bank.vertex_bytes(transform.id, index), transform.shift);
-    Vec3 {
-        x: v.x.saturating_add(transform.position.x),
-        y: v.y.saturating_add(transform.position.y),
-        z: v.z.saturating_add(transform.position.z),
-    }
+    transform.rotation.apply(bank.vertex(transform.id, index) * transform.scale) + transform.position
 }

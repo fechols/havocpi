@@ -1,8 +1,8 @@
-//! Level-local enemy code. Native builds load exactly one entry at the shared
-//! enemy tail address; the host selects the same implementation explicitly.
-use super::rate::Rate;
+//! Level-local enemy patterns. Every pattern is authored per beat: speeds in
+//! world units a beat, paths as functions of the actor's age in beats, and
+//! fire gates on the whole beats an age crosses.
 use super::Actor;
-use crate::{math::sin8, Vec3};
+use crate::{math::sin256, Vec3};
 
 #[cfg(test)]
 mod tests;
@@ -12,310 +12,204 @@ mod tests;
 #[path = "../host.rs"]
 pub(super) mod authored;
 
+/// One tick of an enemy pattern: the actor (its age already advanced by
+/// `dt` beats from `born`), the ship it targets, its slot, and its depth at
+/// the tick's start. Returns the attack it fires this tick: 0 none, 1 an
+/// aimed shot, 2 a fan.
+pub(super) type Motion = fn(&mut Actor, &Vec3, u8, f32, f32, f32) -> u8;
+
+/// The 50 Hz step of one beat to `actor.age`, for tests.
 #[inline(always)]
 #[cfg(test)]
 pub(super) fn step(level: u8, actor: &mut Actor, player: &Vec3, slot: u8) -> u8 {
-    step_at(level, actor, player, slot, Rate::WHOLE)
+    let born = actor.age - 1.0;
+    step_at(level, actor, player, slot, 1.0, born)
 }
 
 #[inline(always)]
 #[cfg(test)]
-pub(super) fn step_at(level: u8, actor: &mut Actor, player: &Vec3, slot: u8, rate: Rate) -> u8 {
-    unsafe {
-        match level {
-            0 => enemy_lowlands(actor, player, slot, rate),
-            1 => enemy_canyon(actor, player, slot, rate),
-            2 => enemy_fortress(actor, player, slot, rate),
-            _ => enemy_carrier(actor, player, slot, rate),
-        }
-    }
-}
-
-/// A position authored as a function of the age: this beat's value on its
-/// way to the next beat's.
-#[inline(always)]
-fn path(rate: Rate, age: u16, at: impl Fn(u16) -> i16) -> i16 {
-    let now = at(age);
-    if rate.phase() == 0 {
-        now
-    } else {
-        rate.blend(now, at(age.wrapping_add(1)))
-    }
-}
-
-#[inline(always)]
-fn firing(a: &Actor, requested: u8) -> u8 {
-    if a.pos.z > 320 && a.pos.z < 1400 {
-        requested
-    } else {
-        0
-    }
-}
-
-// One copy per level stays in its owning overlay. Sharing the signed scaling
-// uses the existing resident division routine instead of expanding constant
-// division at every axis. Evaluate each wave before loading its origin to avoid
-// keeping extra coordinates alive across the call on the target.
-#[inline(never)]
-fn movement_wave(phase: u8, divisor: u8) -> i16 {
-    sin8(phase) / i16::from(divisor)
-}
-
-// One resident copy serves the lowland, carrier and flagship overlays. Fixed
-// relative bounds avoid a dynamic clamp's bounds-order check on the target.
-#[inline(never)]
-fn pursue_lane_x(actor: &mut Actor, target: i16, rate: Rate) {
-    let target = (target - actor.origin_x).clamp(-32, 32) + actor.origin_x;
-    actor.pos.x += rate.step((target - actor.pos.x).clamp(-2, 2));
-}
-
-macro_rules! wave {
-    ($name:ident, $section:literal) => {
-        #[inline(always)]
-        fn $name(phase: u8, divisor: u8) -> i16 {
-            movement_wave(phase, divisor)
-        }
+pub(super) fn step_at(level: u8, actor: &mut Actor, player: &Vec3, slot: u8, dt: f32, born: f32) -> u8 {
+    let motion: Motion = match level {
+        0 => enemy_lowlands,
+        1 => enemy_canyon,
+        2 => enemy_fortress,
+        _ => enemy_carrier,
     };
+    let z = actor.pos.z;
+    motion(actor, player, slot, dt, born, z)
 }
-wave!(lowland_wave, ".phase.enemy.lowlands");
-wave!(canyon_wave, ".phase.enemy.canyon");
-wave!(fortress_wave, ".phase.enemy.fortress");
-wave!(carrier_wave, ".phase.enemy.carrier");
+
+/// Enemies fire only between 320 and 1400 units ahead. A gate fires on the
+/// first whole beat `n` the age crosses where `gate(n)` holds, if the actor
+/// was inside that window at that instant (its depth interpolated over the
+/// tick from `z` at `born`), so the same shots fire at any tick length.
+#[inline(always)]
+fn firing(a: &Actor, z: f32, born: f32, attack: u8, gate: impl Fn(i32) -> bool) -> u8 {
+    let span = a.age - born;
+    for n in super::beats_crossed(born, a.age) {
+        if gate(n) {
+            let at = if span > 0.0 { z + (a.pos.z - z) * ((n as f32 - born) / span).clamp(0.0, 1.0) } else { a.pos.z };
+            // Depths within a twentieth of a unit of an edge count as on it
+            // (outside): ages and depths summed tick by tick differ that
+            // little between tick lengths, and an actor exactly on the edge
+            // must decide alike at every rate.
+            return if at > 320.05 && at < 1399.95 { attack } else { 0 };
+        }
+    }
+    0
+}
+
+/// `sin` of `phase` 256ths of a turn, ±256 divided by `divisor`.
+#[inline(always)]
+fn wave(phase: f32, divisor: f32) -> f32 {
+    sin256(phase) / divisor
+}
+
+/// Steer toward `target` within ±32 of the authored lane, at up to two
+/// units a beat.
+#[inline(always)]
+fn pursue_lane_x(actor: &mut Actor, target: f32, dt: f32) {
+    let target = (target - actor.origin_x).clamp(-32.0, 32.0) + actor.origin_x;
+    actor.pos.x += (target - actor.pos.x).clamp(-2.0 * dt, 2.0 * dt);
+}
+
+/// The distance a speed that changes on whole beats covers between ages
+/// `born` and `now`: `speed(n)` units a beat through the beat ending at `n`.
+#[inline(always)]
+fn travel(born: f32, now: f32, speed: impl Fn(f32) -> f32) -> f32 {
+    let mut distance = 0.0;
+    let mut from = born;
+    while from < now {
+        let beat = (from + 1e-4).floor() + 1.0;
+        let to = beat.min(now);
+        distance += speed(beat) * (to - from);
+        from = to;
+    }
+    distance
+}
 
 /// Kite patrol, Needle diver and Tracked gun.
-#[inline(always)]
-pub(super) unsafe extern "C" fn enemy_lowlands(
-    actor: *mut Actor,
-    player: *const Vec3,
-    slot: u8,
-    rate: Rate,
-) -> u8 {
-    let a = &mut *actor;
-    let player = &*player;
-    a.pos.z -= rate.step(if a.kind == 2 { 12 } else { 8 });
+pub(super) fn enemy_lowlands(a: &mut Actor, player: &Vec3, slot: u8, dt: f32, born: f32, z: f32) -> u8 {
+    a.pos.z -= dt * if a.kind == 2 { 12.0 } else { 8.0 };
+    let age = a.age;
     if a.kind == 1 {
-        a.pos.x = path(rate, a.age, |age| lowland_wave((age as u8).wrapping_mul(2), 4)) + a.origin_x;
-        a.pos.y = path(rate, a.age, |age| lowland_wave((age as u8).wrapping_mul(4), 8)) + a.origin_y;
-    } else if a.kind == 2 && a.pos.z > 300 {
+        a.pos.x = wave(age * 2.0, 4.0) + a.origin_x;
+        a.pos.y = wave(age * 4.0, 8.0) + a.origin_y;
+    } else if a.kind == 2 && a.pos.z > 300.0 {
         // Weave the aim point inside the authored lane, retaining bounded
         // steering and its actual position when it commits to the approach.
-        let offset = lowland_wave((a.age as u8).wrapping_mul(2), 8);
-        pursue_lane_x(a, player.x + offset, rate);
-        a.pos.y += rate.step((player.y - a.pos.y).clamp(-1, 1));
+        let offset = wave(age * 2.0, 8.0);
+        pursue_lane_x(a, player.x + offset, dt);
+        a.pos.y += (player.y - a.pos.y).clamp(-dt, dt);
     }
     // Preserve the teaching level's staggered, predictable firing rhythm.
-    firing(a, u8::from((a.age + 17 * slot as u16) % 65 == 0))
+    let slot = 17 * i32::from(slot);
+    firing(a, z, born, 1, |n| (n + slot) % 65 == 0)
 }
 
 /// Razor skimmer, Gorge swooper and Cliff battery.
-#[inline(always)]
-pub(super) unsafe extern "C" fn enemy_canyon(
-    actor: *mut Actor,
-    _player: *const Vec3,
-    _slot: u8,
-    rate: Rate,
-) -> u8 {
-    let a = &mut *actor;
-    a.pos.z -= rate.step(if a.kind == 1 { 10 } else { 8 });
-    let phase = a.age as u8 & 127;
-    let fire = match a.kind {
+pub(super) fn enemy_canyon(a: &mut Actor, _player: &Vec3, _slot: u8, dt: f32, born: f32, z: f32) -> u8 {
+    a.pos.z -= dt * if a.kind == 1 { 10.0 } else { 8.0 };
+    let age = a.age;
+    match a.kind {
         1 => {
-            let travel = path(rate, a.age, |age| (age.min(110) * 2) as i16);
-            a.pos.x = a.origin_x + if a.origin_x < 0 { travel } else { -travel };
-            a.pos.y = path(rate, a.age, |age| canyon_wave((age as u8).wrapping_mul(2), 8)) + a.origin_y;
-            u8::from(phase == 64)
+            let travel = age.min(110.0) * 2.0;
+            a.pos.x = a.origin_x + if a.origin_x < 0.0 { travel } else { -travel };
+            a.pos.y = wave(age * 2.0, 8.0) + a.origin_y;
+            firing(a, z, born, 1, |n| n & 127 == 64)
         }
         2 => {
-            a.pos.x = path(rate, a.age, |age| canyon_wave((age as u8).wrapping_mul(4), 8)) + a.origin_x;
-            a.pos.y = path(rate, a.age, |age| canyon_wave((age as u8).wrapping_mul(2).wrapping_add(64), 4)) + a.origin_y;
-            u8::from(a.age & 63 == 0)
+            a.pos.x = wave(age * 4.0, 8.0) + a.origin_x;
+            a.pos.y = wave(age * 2.0 + 64.0, 4.0) + a.origin_y;
+            firing(a, z, born, 1, |n| n & 63 == 0)
         }
-        _ => u8::from(phase == 64 || phase == 72),
-    };
-    firing(a, fire)
+        _ => firing(a, z, born, 1, |n| n & 127 == 64 || n & 127 == 72),
+    }
 }
 
 /// Iron gunship, Lance sentry and Citadel bunker.
-#[inline(always)]
-pub(super) unsafe extern "C" fn enemy_fortress(
-    actor: *mut Actor,
-    _player: *const Vec3,
-    _slot: u8,
-    rate: Rate,
-) -> u8 {
-    let a = &mut *actor;
-    let fire = match a.kind {
+pub(super) fn enemy_fortress(a: &mut Actor, _player: &Vec3, _slot: u8, dt: f32, born: f32, z: f32) -> u8 {
+    let age = a.age;
+    match a.kind {
         1 => {
-            a.pos.z -= rate.step(6);
-            a.pos.x = path(rate, a.age, |age| fortress_wave(age as u8, 8)) + a.origin_x;
-            a.pos.y = path(rate, a.age, |age| fortress_wave((age as u8).wrapping_add(64), 16)) + a.origin_y;
-            u8::from(a.age & 63 == 0)
+            a.pos.z -= 6.0 * dt;
+            a.pos.x = wave(age, 8.0) + a.origin_x;
+            a.pos.y = wave(age + 64.0, 16.0) + a.origin_y;
+            firing(a, z, born, 1, |n| n & 63 == 0)
         }
         2 => {
-            // Return to the authored lane before the stationary firing hold.
-            if a.age >= 48 && a.age <= 112 {
-                // The feint is over at age 112, where the blend ends too.
-                let travel = path(rate, a.age, |age| {
-                    let age = age.clamp(48, 112) as i16;
-                    (if age <= 80 { age - 48 } else { 112 - age }) * 2
-                });
-                a.pos.x = a.origin_x + if a.origin_x < 0 { travel } else { -travel };
+            // Return to the authored lane before the stationary firing hold:
+            // out two units a beat from age 48 to 80, back by age 112.
+            if age >= 48.0 && born <= 112.0 {
+                let feint = age.clamp(48.0, 112.0);
+                let travel = (if feint <= 80.0 { feint - 48.0 } else { 112.0 - feint }) * 2.0;
+                a.pos.x = a.origin_x + if a.origin_x < 0.0 { travel } else { -travel };
             }
             // Advance, hold to fire, then rush: the speed changes on its beat.
-            let speed = |age: u16| if age <= 112 { 8 } else if age <= 152 { 0 } else { 14 };
-            a.pos.z -= rate.split(speed(a.age), speed(a.age + 1));
-            u8::from(a.age == 120 || a.age == 128)
+            let speed = |beat: f32| if beat <= 112.0 { 8.0 } else if beat <= 152.0 { 0.0 } else { 14.0 };
+            a.pos.z -= travel(born, age, speed);
+            firing(a, z, born, 1, |n| n == 120 || n == 128)
         }
         _ => {
-            a.pos.z -= rate.step(8);
-            if a.age & 127 == 64 {
-                2
-            } else {
-                0
-            }
+            a.pos.z -= 8.0 * dt;
+            firing(a, z, born, 2, |n| n & 127 == 64)
         }
-    };
-    firing(a, fire)
+    }
 }
 
 /// Wing guard and Sting rammer. The carrier boss remains shared simulation.
-#[inline(always)]
-pub(super) unsafe extern "C" fn enemy_carrier(
-    actor: *mut Actor,
-    player: *const Vec3,
-    _slot: u8,
-    rate: Rate,
-) -> u8 {
-    let a = &mut *actor;
-    let player = &*player;
-    let fire = if a.kind == 1 {
-        a.pos.z -= rate.step(8);
-        a.pos.x = path(rate, a.age, |age| carrier_wave((age as u8).wrapping_mul(2), 8)) + a.origin_x;
-        a.pos.y = path(rate, a.age, |age| carrier_wave((age as u8).wrapping_mul(2).wrapping_add(64), 16)) + a.origin_y;
-        let phase = a.age as u8 & 127;
-        u8::from(phase == 64 || phase == 72)
+pub(super) fn enemy_carrier(a: &mut Actor, player: &Vec3, _slot: u8, dt: f32, born: f32, z: f32) -> u8 {
+    let age = a.age;
+    let gate = |n: i32| n & 127 == 64 || n & 127 == 72;
+    if a.kind == 1 {
+        a.pos.z -= 8.0 * dt;
+        a.pos.x = wave(age * 2.0, 8.0) + a.origin_x;
+        a.pos.y = wave(age * 2.0 + 64.0, 16.0) + a.origin_y;
+        firing(a, z, born, 1, gate)
     } else if a.kind == 3 {
-        a.pos.z -= rate.step(8);
-        let phase = a.age as u8 & 127;
-        u8::from(phase == 64 || phase == 72)
+        a.pos.z -= 8.0 * dt;
+        firing(a, z, born, 1, gate)
     } else {
-        a.pos.z -= rate.step(14);
-        if a.pos.z > 500 {
-            let offset = carrier_wave((a.age as u8).wrapping_mul(4), 16);
-            pursue_lane_x(a, player.x + offset, rate);
-            a.pos.y += rate.step((player.y - a.pos.y).clamp(-2, 2));
+        a.pos.z -= 14.0 * dt;
+        if a.pos.z > 500.0 {
+            let offset = wave(age * 4.0, 16.0);
+            pursue_lane_x(a, player.x + offset, dt);
+            a.pos.y += (player.y - a.pos.y).clamp(-2.0 * dt, 2.0 * dt);
         }
         0
-    };
-    firing(a, fire)
+    }
 }
 
-/// One modulo supplies both the firing gate and alternating gun side. Keeping
-/// the divisor opaque avoids expanding constant division in every boss.
-/// Rates are the nonzero, bounded 25/40/45/50-tick attack intervals.
-#[inline(never)]
-pub(super) fn boss_pulse(ticks: u16, rate: u8) -> u8 {
-    let phase = ticks % (u16::from(rate) * 2);
+/// The boss's attack on beat `beat` of the clock at `rate` beats between
+/// shots: 1 on even shots, 2 (the other side) on odd ones, else 0.
+#[inline(always)]
+pub(super) fn boss_pulse(beat: i32, rate: u8) -> u8 {
+    let phase = beat.rem_euclid(i32::from(rate) * 2);
     if phase == 0 {
         1
-    } else if phase == u16::from(rate) {
+    } else if phase == i32::from(rate) {
         2
     } else {
         0
     }
 }
 
-// Each native entry owns its actor loop, movement and optional act boss.
-// Outlining the two specialized callbacks bounds their register live ranges;
-// each still belongs to its own tail and cannot borrow another loaded image.
-macro_rules! encounter {
-    ($entry:ident, $section:literal, $body:literal, $enemy:ident, $boss:expr) => {
-        #[no_mangle]
-        #[inline(never)]
-        pub unsafe extern "C" fn $entry(game: *mut (), bank: *const ()) {
-            let game = &mut *game.cast::<super::Game>();
-            let bank = &*bank.cast::<crate::assets::AssetBank<'_>>();
-            #[inline(never)]
-            unsafe extern "C" fn motion(actor: *mut Actor, player: *const Vec3, slot: u8, rate: Rate) -> u8 {
-                $enemy(actor, player, slot, rate)
-            }
-            #[inline(never)]
-            fn boss(game: &mut super::Game) {
-                game.update_boss_for($boss);
-            }
-            game.update_actors_with(bank, motion);
-            if $boss != 0 {
-                boss(game);
-            }
-        }
-    };
-}
-encounter!(
-    encounter_lowlands,
-    ".phase.enemy.lowlands.entry",
-    ".phase.enemy.lowlands",
-    enemy_lowlands,
-    0
-);
-encounter!(
-    encounter_canyon,
-    ".phase.enemy.canyon.entry",
-    ".phase.enemy.canyon",
-    enemy_canyon,
-    0
-);
-encounter!(
-    encounter_fortress,
-    ".phase.enemy.fortress.entry",
-    ".phase.enemy.fortress",
-    enemy_fortress,
-    0
-);
-encounter!(
-    encounter_carrier,
-    ".phase.enemy.carrier.entry",
-    ".phase.enemy.carrier",
-    enemy_carrier,
-    0
-);
-encounter!(
-    encounter_warden,
-    ".phase.enemy.warden.entry",
-    ".phase.enemy.warden",
-    enemy_canyon,
-    1
-);
-encounter!(
-    encounter_citadel,
-    ".phase.enemy.citadel.entry",
-    ".phase.enemy.citadel",
-    enemy_fortress,
-    2
-);
-encounter!(
-    encounter_flagship,
-    ".phase.enemy.flagship.entry",
-    ".phase.enemy.flagship",
-    enemy_carrier,
-    3
-);
-
 #[cfg(test)]
 mod pulse_tests {
     use super::boss_pulse;
 
     #[test]
-    fn boss_pulse_preserves_firing_and_side_for_every_wrapping_clock_value() {
+    fn boss_pulse_alternates_sides_every_rate_beats() {
         for rate in [25u8, 40, 45, 50] {
-            for ticks in 0..=u16::MAX {
-                let expected = if ticks % u16::from(rate) != 0 {
+            for beat in -1000..=70000 {
+                let expected = if beat % i32::from(rate) != 0 {
                     0
-                } else if (ticks / u16::from(rate)) & 1 == 0 {
+                } else if (beat / i32::from(rate)).rem_euclid(2) == 0 {
                     1
                 } else {
                     2
                 };
-                assert_eq!(boss_pulse(ticks, rate), expected);
+                assert_eq!(boss_pulse(beat, rate), expected, "beat {beat} rate {rate}");
             }
         }
     }

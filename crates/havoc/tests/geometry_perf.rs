@@ -40,19 +40,12 @@ fn bank_bytes(points: &[[i8; 3]], shift: u8) -> Vec<u8> {
 }
 
 fn check_mesh(bank: &AssetBank<'_>, angles: [u8; 3], half: bool, position: Vec3) {
-    let [yaw, pitch, roll] = angles;
+    let [yaw, pitch, roll] = angles.map(|angle| math::turns256(f32::from(angle)));
     // The reference applies the composed matrix to every stored vertex
     // directly; emit_mesh must match it through its vertex array and fallback.
     let matrix = math::RotationMatrix::new(yaw, pitch, roll);
-    let shift = 8 - bank.shift(0) + half as u8;
-    let direct = |index| {
-        let rotated = matrix.apply(bank.vertex_bytes(0, index), shift);
-        Vec3 {
-            x: rotated.x.saturating_add(position.x),
-            y: rotated.y.saturating_add(position.y),
-            z: rotated.z.saturating_add(position.z),
-        }
-    };
+    let scale = if half { 0.5 } else { 1.0 };
+    let direct = |index| matrix.apply(bank.vertex(0, index) * scale) + position;
     let expected: Vec<_> = (0..2)
         .map(|face| {
             let (indices, color) = bank.face(0, face);
@@ -85,11 +78,7 @@ fn matrix_mesh_rotation_matches_the_direct_reference_for_every_vertex_count() {
         for shift in [0, 1, MAX_MESH_SHIFT] {
             let bytes = bank_bytes(&points, shift);
             let bank = AssetBank::new(&bytes).unwrap();
-            let position = Vec3 {
-                x: 80,
-                y: -70,
-                z: 900,
-            };
+            let position = Vec3::new(80.0, -70.0, 900.0);
             for angle in (0..=255).step_by(5) {
                 for axis in 0..3 {
                     let mut angles = [0; 3];
@@ -110,66 +99,74 @@ fn matrix_mesh_rotation_matches_the_direct_reference_for_every_vertex_count() {
 }
 
 #[test]
-fn identity_rotation_reproduces_stored_coordinates_and_saturates_translation() {
+fn identity_rotation_reproduces_stored_coordinates_and_adds_translation_exactly() {
     let points = [[-128i8, 127, -1], [127, -128, 0], [-1, 1, 1], [0, 0, -1]];
     for shift in 0..=MAX_MESH_SHIFT {
         let bytes = bank_bytes(&points, shift);
         let bank = AssetBank::new(&bytes).unwrap();
-        // With no rotation the matrix is the Q8 identity, so every stored
+        // With no rotation the matrix is the identity, so every stored
         // coordinate comes back exactly scaled by the mesh shift.
-        let identity = math::RotationMatrix::new(0, 0, 0);
-        assert_eq!(identity.m, [[256, 0, 0], [0, 256, 0], [0, 0, 256]]);
+        let identity = math::RotationMatrix::new(0.0, 0.0, 0.0);
+        assert_eq!(identity.m, math::RotationMatrix::IDENTITY.m);
+        let unit = f32::from(1u16 << shift);
         for (index, point) in points.iter().enumerate() {
-            assert_eq!(
-                identity.apply(*point, 8 - shift),
-                bank.vertex(0, index as u8),
-                "shift {shift}"
+            let stored = Vec3::new(
+                f32::from(point[0]) * unit,
+                f32::from(point[1]) * unit,
+                f32::from(point[2]) * unit,
             );
+            assert_eq!(bank.vertex(0, index as u8), stored, "shift {shift}");
+            assert_eq!(identity.apply(stored), stored, "shift {shift}");
         }
-        for offset in [i16::MIN, -1, 0, 1, i16::MAX] {
-            check_mesh(
-                &bank,
-                [0; 3],
-                false,
-                Vec3 {
-                    x: offset,
-                    y: offset,
-                    z: offset,
-                },
-            );
+        // The old i16 path saturated far translations; f32 simply adds them,
+        // and these whole-unit sums are exact.
+        for offset in [i16::MIN, -1, 0, 1, i16::MAX].map(f32::from) {
+            let position = Vec3::new(offset, offset, offset);
+            check_mesh(&bank, [0; 3], false, position);
+            let mut actual = Capture::default();
+            emit_mesh(&mut actual, &bank, 0, position, 0.0, 0.0, 0.0, false);
+            let (indices, _) = bank.face(0, 0);
+            assert_eq!(actual.0[0].0, indices.map(|index| bank.vertex(0, index) + position));
         }
     }
 }
 
 #[test]
-fn composed_matrix_stays_within_q8_unit_bounds_and_matches_single_axis_pairs() {
-    // Single-axis rotations must reproduce the classic pair matrices exactly.
+fn composed_matrix_is_orthonormal_and_matches_single_axis_pairs() {
+    // Single-axis rotations must reproduce the classic pair matrices.
     for angle in 0..=255u8 {
-        let s = math::sin8(angle);
-        let c = math::sin8(angle.wrapping_add(64));
-        let yaw = math::RotationMatrix::new(angle, 0, 0);
-        assert_eq!(yaw.m, [[c, 0, s], [0, 256, 0], [-s, 0, c]], "yaw {angle}");
-        let pitch = math::RotationMatrix::new(0, angle, 0);
-        assert_eq!(
-            pitch.m,
-            [[256, 0, 0], [0, c, -s], [0, s, c]],
-            "pitch {angle}"
-        );
-        let roll = math::RotationMatrix::new(0, 0, angle);
-        assert_eq!(roll.m, [[c, -s, 0], [s, c, 0], [0, 0, 256]], "roll {angle}");
+        let radians = math::turns256(f32::from(angle));
+        let (s, c) = radians.sin_cos();
+        let near = |actual: [[f32; 3]; 3], expected: [[f32; 3]; 3], what: &str| {
+            for (row, expected_row) in actual.iter().zip(expected) {
+                for (entry, expected) in row.iter().zip(expected_row) {
+                    havoc::assert_near!(*entry, expected, 1e-6, "{what} {angle}: {actual:?}");
+                }
+            }
+        };
+        let yaw = math::RotationMatrix::new(radians, 0.0, 0.0);
+        near(yaw.m, [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], "yaw");
+        let pitch = math::RotationMatrix::new(0.0, radians, 0.0);
+        near(pitch.m, [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], "pitch");
+        let roll = math::RotationMatrix::new(0.0, 0.0, radians);
+        near(roll.m, [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], "roll");
     }
+    // The f32 equivalent of the old Q8 bounds: every composed matrix is a
+    // rotation (orthonormal rows), so it preserves lengths.
     let mut random = 0x5bd1_e995_u32;
     for _ in 0..4096 {
         random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let m = math::RotationMatrix::new(random as u8, (random >> 8) as u8, (random >> 16) as u8);
-        for row in m.m {
-            for entry in row {
-                assert!((-256..=256).contains(&entry), "{m:?}");
+        let [yaw, pitch, roll] =
+            [random as u8, (random >> 8) as u8, (random >> 16) as u8].map(|a| math::turns256(f32::from(a)));
+        let m = math::RotationMatrix::new(yaw, pitch, roll);
+        for i in 0..3 {
+            for j in 0..3 {
+                let dot: f32 = (0..3).map(|k| m.m[i][k] * m.m[j][k]).sum();
+                havoc::assert_near!(dot, if i == j { 1.0 } else { 0.0 }, 1e-5, "{m:?}");
             }
         }
-        // Rotating a 100-unit vertex keeps its length within Q8 rounding.
-        let v = m.apply([100, 0, 0], 8);
-        let length = (v.x as i32).pow(2) + (v.y as i32).pow(2) + (v.z as i32).pow(2);
-        assert!((9_400..=10_600).contains(&length), "{m:?} -> {v:?}");
+        let v = m.apply(Vec3::new(100.0, 0.0, 0.0));
+        let length = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+        havoc::assert_near!(length, 100.0, 1e-3, "{m:?} -> {v:?}");
     }
 }

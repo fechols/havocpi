@@ -17,8 +17,8 @@ beam_hdr.frag 0a7f62f3 375a3767 glslang-11:16.2.0
 beam_light.frag f4860fb1 9fe87ca5 glslang-11:16.2.0
 beam_lut.frag 25d32260 16460b27 glslang-11:16.2.0
 blur.frag 9dc2e3e3 994e1501 glslang-11:16.2.0
-card.frag 54d89264 d6cbb2f7 glslang-11:16.2.0
-card.vert 646e1039 361dd276 glslang-11:16.2.0
+card.frag c1f8c5fe b8b27e50 glslang-11:16.2.0
+card.vert 9ba66f8a 2a191c42 glslang-11:16.2.0
 composite.frag 86b598da c8aac3c9 glslang-11:16.2.0
 composite_hdr.frag bc4019bf f868b29d glslang-11:16.2.0
 decode.frag c48f5c25 772133f7 glslang-11:16.2.0

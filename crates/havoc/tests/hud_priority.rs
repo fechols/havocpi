@@ -71,13 +71,16 @@ fn hud_and_terrain_metadata_are_per_pixel_before_and_after_spill() {
 #[test]
 fn overwritten_hud_gauge_matches_between_painter_and_spans() {
     use havoc::{cells::unpack_band, render::{draw_bar, pack_band, Renderer}, GeometrySink, Vec3};
-
-    fn corner(x: i16, y: i16, z: i16) -> Vec3 {
-        let wx = (-3000..=3000).find(|&wx| havoc::projection::project(Vec3 { x: wx, y: 0, z }).0 == x).unwrap();
-        let wy = (-3000..=3000).find(|&wy| havoc::projection::project(Vec3 { x: 0, y: wy, z }).1 == y).unwrap();
-        Vec3 { x: wx, y: wy, z }
+    // The world point that projects exactly onto picture corner (x, y): the
+    // projection is continuous now, so invert it instead of searching.
+    fn corner(x: f32, y: f32, z: f32) -> Vec3 {
+        let view = havoc::projection::Viewport::C64;
+        let point = Vec3::new((x - view.centre.0) * z / view.scale.0, (view.centre.1 - y) * z / view.scale.1, z);
+        let (px, py) = havoc::projection::project(point);
+        assert!((px - x).abs() < 1e-3 && (py - y).abs() < 1e-3);
+        point
     }
-    fn rect(renderer: &mut Renderer, x0: i16, y0: i16, x1: i16, y1: i16, z: i16, color: u8) {
+    fn rect(renderer: &mut Renderer, x0: f32, y0: f32, x1: f32, y1: f32, z: f32, color: u8) {
         let [a, b, c, d] = [corner(x0, y0, z), corner(x1, y0, z), corner(x1, y1, z), corner(x0, y1, z)];
         renderer.triangle(a, b, c, color, 0);
         renderer.triangle(a, c, d, color, 0);
@@ -85,11 +88,11 @@ fn overwritten_hud_gauge_matches_between_painter_and_spans() {
 
     let mut renderer = Renderer::new();
     renderer.begin(0);
-    rect(&mut renderer, 80, 96, 84, 104, 1000, 5); // hidden color makes only the painter spill early
-    rect(&mut renderer, 80, 96, 82, 97, 900, 14);
-    rect(&mut renderer, 82, 96, 84, 97, 800, 1);
-    rect(&mut renderer, 80, 97, 84, 100, 800, 1);
-    rect(&mut renderer, 80, 100, 84, 104, 700, 2);
+    rect(&mut renderer, 80.0, 96.0, 84.0, 104.0, 1000.0, 5); // hidden color makes only the painter spill early
+    rect(&mut renderer, 80.0, 96.0, 82.0, 97.0, 900.0, 14);
+    rect(&mut renderer, 82.0, 96.0, 84.0, 97.0, 800.0, 1);
+    rect(&mut renderer, 80.0, 97.0, 84.0, 100.0, 800.0, 1);
+    rect(&mut renderer, 80.0, 100.0, 84.0, 104.0, 700.0, 2);
     renderer.finish();
     let mut painter = CellBand::new();
     let mut spans = CellBand::new();
