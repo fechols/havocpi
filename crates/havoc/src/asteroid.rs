@@ -16,7 +16,7 @@ pub(crate) static COARSE_FACES: [[u8; 4]; 8] = [
 
 #[inline(always)]
 pub(crate) fn coarse(bank: &AssetBank<'_>, id: u8, z: i16, half: bool) -> bool {
-    id == ROCK && bank.vertex_count(id) == 12 && z >= if half { 160 } else { 320 }
+    id == ROCK && bank.vertex_count(id) == 12 && z >= if half { 160 } else { 320 } && !crate::detail::full()
 }
 
 #[cfg(target_arch = "mos")]

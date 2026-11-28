@@ -3132,7 +3132,7 @@ impl Game {
         };
         self.render_scenery(&mut Scenery { renderer, frame }, segment);
         let prefix = renderer.triangle_count;
-        self.render_foreground(renderer, bank, 174.min(renderer.remaining_commands()));
+        self.render_foreground(renderer, bank, crate::detail::foreground_limit().min(renderer.remaining_commands()));
         renderer.scenery_last(prefix);
         if self.mode == Mode::Victory {
             renderer.fade_scene(self.menu_ticks);
@@ -3261,10 +3261,10 @@ impl Game {
         if sink.checkpoint().is_some() {
             self.render_scenery(sink, segment);
             let prefix = sink.checkpoint().unwrap().triangle_count;
-            self.render_foreground(sink, bank, 174.min(256 - prefix));
+            self.render_foreground(sink, bank, crate::detail::foreground_limit().min(256 - prefix));
             sink.scenery_last(prefix);
         } else {
-            self.render_foreground(sink, bank, 174);
+            self.render_foreground(sink, bank, crate::detail::foreground_limit());
             self.render_scenery(sink, segment);
         }
     }
@@ -3333,7 +3333,7 @@ impl Game {
         let mut budget = SceneBudget {
             sink,
             count: 0,
-            limit: foreground_limit.min(174),
+            limit: foreground_limit.min(crate::detail::foreground_limit()),
             // An elevated chase camera separates the nearby ship from targets
             // on its firing line. Menus float around their authored framing.
             // Follow a quarter of vertical movement so the lowest banked hull
@@ -3474,7 +3474,7 @@ impl Game {
                     0
                 };
                 sink.limit = limit.saturating_sub(reserve);
-                let mut proxy = a.pos.z > 1200
+                let mut proxy = (a.pos.z > 1200 && !crate::detail::full())
                     || (sink.sink.checkpoint().is_none()
                         && sink.count + bank.face_count(a.kind) as u16 > sink.limit);
                 if !proxy {

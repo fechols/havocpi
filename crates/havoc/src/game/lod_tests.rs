@@ -283,3 +283,29 @@ fn cave_flying_proxies_reserve_a_complete_later_actor_under_a_tight_budget() {
         assert_eq!(pixels(&mut renderer), pixels(&mut expected), "z {z}");
     }
 }
+
+/// Asked for full detail, a far actor is its model, as it is nearby, and a far orbital rock keeps its
+/// facets; otherwise both are the C64's proxies.
+#[test]
+fn full_detail_draws_the_model_at_any_distance() {
+    for (level, kind) in [(0, assets::FIGHTER), (0, assets::TURRET), (13, assets::ROCK)] {
+        let bank = test_bank(level);
+        let count = |z: i16, full: bool| {
+            let mut game = stage(level);
+            game.actors[0] = actor(kind, 0, z);
+            crate::detail::set_full(full);
+            let mut capture = Capture::default();
+            draw(&game, &bank, &mut capture, 174);
+            crate::detail::set_full(false);
+            capture.0.len()
+        };
+        let (near, far, far_full) = (count(100, false), count(1500, false), count(1500, true));
+        assert!(far < near, "stage {level} kind {kind}: the C64 draws {far} triangles far away and {near} nearby");
+        assert_eq!(far_full, count(100, true), "stage {level} kind {kind}: the model in full at any distance");
+        assert!(far_full >= near, "stage {level} kind {kind}");
+    }
+    assert_eq!(crate::detail::foreground_limit(), 174);
+    crate::detail::set_full(true);
+    assert_eq!(crate::detail::foreground_limit(), 256);
+    crate::detail::set_full(false);
+}

@@ -9,7 +9,7 @@
 //! The captions keep their 160 x 200 layout, each of its pixels three across and two down, in the
 //! middle of the picture; the cockpit readouts sit in the picture's corners. What the C64's border
 //! flashed (a hit, a bomb) is a vignette blended over the world, which also glows while the shield is
-//! low.
+//! low. Every model is drawn in full at any distance (`havoc::detail`).
 use havoc::assets::{AssetBank, Segment};
 use havoc::game::{Game, Mode as GameMode};
 use havoc::hud_sprites::{self, DisplayState};
@@ -252,6 +252,8 @@ impl Painter {
     pub fn frame(&mut self, game: &mut Game, bank: &AssetBank<'_>, segment: &Segment<'_>, o: &Options) -> (Frame, Drawn) {
         let width = self.width();
         projection::set_viewport(Some(viewport(width)));
+        // Every model in full at any distance: the C64's levels of detail are not needed here.
+        havoc::detail::set_full(true);
         let r = &mut *self.renderer;
         r.begin(game.sky_color());
         game.render_with_shadows(r, &mut self.shadows, bank, segment);

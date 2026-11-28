@@ -9,6 +9,7 @@ pub mod assets;
 mod asteroid;
 pub mod audio;
 pub mod cells;
+pub mod detail;
 pub mod digital;
 pub mod digital_clock;
 pub mod game;
