@@ -12,6 +12,7 @@ use shara_gsp::{Frame, Mode, PALETTE_COLUMNS};
 
 use crate::card::{self, LAYER_BYTES, PALETTE_BYTES, STORE_ROWS, STORE_WIDTH};
 use crate::model::{self, Globals, Monitor, Timing};
+use crate::monitor::{self, Lean, MonitorRt};
 use crate::{CrtConfig, HdrMode, Tier};
 
 /// Creates the window surface for a Vulkan instance (SDL's `vulkan_create_surface`).
@@ -28,7 +29,9 @@ const INTERMEDIATE_FORMAT: vk::Format = vk::Format::A2B10G10R10_UNORM_PACK32;
 const CARD_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const STORE_FORMAT: vk::Format = vk::Format::R8_UINT;
 /// Timestamps per slot: before the card's pass, after it, and after each pass of the tier.
-const MAX_TIER_PASSES: usize = 6;
+pub(crate) const MAX_TIER_PASSES: usize = 6;
+/// What the Crt tier's passes are called in `PresentReport::pass_names`.
+const CRT_PASS_NAMES: [&str; MAX_TIER_PASSES] = ["decode", "downsample", "blur-h", "blur-v", "beam", "composite"];
 const STAMPS: u32 = 2 + MAX_TIER_PASSES as u32;
 const CARD_VERT_SPV: &[u8] = include_bytes!("../shaders/card.vert.spv");
 const CARD_FRAG_SPV: &[u8] = include_bytes!("../shaders/card.frag.spv");
@@ -119,9 +122,20 @@ pub struct PresentReport {
     /// carried two presents ago, when the device has timestamps and that present drew a new frame.
     pub card_ns: Option<u64>,
     /// GPU time of each pass of the tier in that submission, in order (Off: the scan-out; Crt: decode,
-    /// downsample, blur, blur, beam, composite): the first `passes` are valid (0 without timestamps).
+    /// downsample, blur, blur, beam, composite; Monitor: the tables, signal, spot, glow, beam, face): the
+    /// first `passes` are valid (0 without timestamps).
     pub pass_ns: [u64; MAX_TIER_PASSES],
     pub passes: u8,
+    /// What each of those passes is called.
+    pub pass_names: [&'static str; MAX_TIER_PASSES],
+}
+
+/// The Monitor tier on this device: the monitor, the view of the device it was made with, and the
+/// output it draws into (its last pipelines were made for that render pass and format).
+struct MonitorHost {
+    shared: monitor::Shared,
+    crt: monitor::Crt,
+    output: (vk::RenderPass, vk::Format),
 }
 
 struct Image {
@@ -248,6 +262,7 @@ struct Slot {
     /// frame.
     timed_passes: u8,
     timed_card: bool,
+    timed_names: [&'static str; MAX_TIER_PASSES],
 }
 
 /// The bitmap store: an array texture of one-byte texels (`card::STORE_WIDTH` x `STORE_ROWS` a layer).
@@ -333,7 +348,16 @@ pub struct Gpu {
     integer_scale: bool,
     supersample: u32,
     pub tier: Tier,
+    /// The tier this present draws: `tier`, or Crt where the Monitor tier cannot be (an HDR10 output, a
+    /// device without its image formats).
+    live: Tier,
     pub monitor: Monitor,
+    /// The Monitor tier's settings (taken at each present) and its cheaper passes (taken when it is made).
+    pub monitor_rt: MonitorRt,
+    lean: Lean,
+    monitor_host: Option<MonitorHost>,
+    /// The device cannot draw the Monitor tier (said once).
+    monitor_unsupported: bool,
     size: (u32, u32),
     target: Option<Target>,
     output: Output,
@@ -481,7 +505,12 @@ impl Gpu {
             integer_scale: config.integer_scale,
             supersample: config.supersample.clamp(1, 4),
             tier: config.tier,
+            live: config.tier,
             monitor: config.monitor.clone(),
+            monitor_rt: config.monitor_rt.clone(),
+            lean: config.lean,
+            monitor_host: None,
+            monitor_unsupported: false,
             size,
             target: None,
             output,
@@ -787,6 +816,7 @@ impl Gpu {
                 in_flight,
                 timed_passes: 0,
                 timed_card: false,
+                timed_names: [""; MAX_TIER_PASSES],
             });
         }
         self.mode_dims = (mode.width as u32, mode.height as u32, mode.overlay_width as u32, mode.pixel_aspect as u32);
@@ -797,6 +827,8 @@ impl Gpu {
     /// Destroys the per-slot resources and the card; with `keep_store`, the bitmap store survives and is
     /// returned (a mode switch).
     fn destroy_slots(&mut self, keep_store: bool) -> Option<Store> {
+        // The monitor reads the card's frame.
+        self.destroy_monitor();
         let slots = std::mem::take(&mut self.slots);
         for s in &slots {
             if let Some(sized) = &s.sized {
@@ -835,6 +867,36 @@ impl Gpu {
             }
         }
         kept
+    }
+
+    /// The device is idle.
+    fn destroy_monitor(&mut self) {
+        if let Some(mut host) = self.monitor_host.take() {
+            host.crt.destroy(&host.shared);
+        }
+    }
+
+    /// The Monitor tier for the card's frame and the live output, made (again) when either is new.
+    fn ensure_monitor(&mut self) -> Result<(), CrtError> {
+        let output = (self.output.render_pass, self.output.format);
+        if self.monitor_host.as_ref().is_some_and(|h| h.output == output) {
+            return Ok(());
+        }
+        // SAFETY: wait before destroying what the GPU may still read.
+        unsafe { self.device.device_wait_idle() }.at("device_wait_idle(monitor)")?;
+        self.destroy_monitor();
+        let frame = &self.card.as_ref().expect("the card exists once the slots do").frame;
+        let shared = monitor::Shared {
+            instance: self.instance.clone(),
+            physical: self.physical,
+            device: self.device.clone(),
+            queue: self.queue,
+            command_pool: self.command_pool,
+            memory_properties: self.memory_properties,
+        };
+        let crt = monitor::Crt::new(&shared, frame.view, CARD_FORMAT, [frame.extent.width, frame.extent.height], output.0, FRAMES_IN_FLIGHT, self.monitor_rt.clone(), self.lean)?;
+        self.monitor_host = Some(MonitorHost { shared, crt, output });
+        Ok(())
     }
 
     fn destroy_sized(&self, sized: &Sized) {
@@ -1037,7 +1099,7 @@ impl Gpu {
         let sh = self.mode_dims.1 as f32;
         let sw = self.monitor.display_aspect.map_or(self.mode_dims.2 as f32, |a| sh * a);
         let mut scale = (extent.width as f32 / sw).min(extent.height as f32 / sh);
-        if self.integer_scale && self.tier == Tier::Off && scale >= 1.0 {
+        if self.integer_scale && self.live == Tier::Off && scale >= 1.0 {
             scale = scale.floor();
         }
         let size = [sw * scale, sh * scale];
@@ -1080,6 +1142,19 @@ impl Gpu {
                 return Ok(report);
             }
             report.recreated = true;
+        }
+        // The Monitor tier shows sRGB only, and needs image formats not every device has: the Crt tier
+        // stands in.
+        self.live = self.tier;
+        if self.tier == Tier::Monitor {
+            if self.output.hdr || self.monitor_unsupported {
+                self.live = Tier::Crt;
+            } else if let Err(e) = self.ensure_monitor() {
+                let CrtError::Unsupported(what) = e else { return Err(e) };
+                eprintln!("the Monitor tier needs {what}: showing the Crt tier");
+                self.monitor_unsupported = true;
+                self.live = Tier::Crt;
+            }
         }
         let si = self.slot_index;
         // SAFETY: the fence belongs to this slot.
@@ -1129,9 +1204,14 @@ impl Gpu {
         // the scan-out: along the line the video path has already band-limited the signal, and the
         // composite pass interpolates it.
         let glow_extent = vk::Extent2D { width: self.mode_dims.2.div_ceil(4), height: self.mode_dims.1.div_ceil(4) };
-        if self.tier == Tier::Crt {
+        if self.live == Tier::Crt {
             let field_extent = vk::Extent2D { width: self.mode_dims.2 * self.supersample, height: (size[1] as u32 * self.supersample).max(1) };
             self.ensure_sized(field_extent, glow_extent)?;
+        }
+        if self.live == Tier::Monitor {
+            let host = self.monitor_host.as_mut().expect("made above");
+            host.crt.settings = self.monitor_rt.clone();
+            host.crt.prepare(&host.shared, si, extent, (origin, size))?;
         }
         let new_frame = encoded.is_some();
         // The shader constants for this frame.
@@ -1233,6 +1313,7 @@ impl Gpu {
     fn read_times(&mut self, si: usize, report: &mut PresentReport) {
         let s = &mut self.slots[si];
         let (passes, card) = (std::mem::take(&mut s.timed_passes) as usize, std::mem::take(&mut s.timed_card));
+        let names = s.timed_names;
         let Some(t) = self.timestamps.as_ref() else { return };
         if passes == 0 {
             return;
@@ -1248,6 +1329,7 @@ impl Gpu {
             report.pass_ns[k] = ns(ticks[1 + k], ticks[2 + k]);
         }
         report.passes = passes as u8;
+        report.pass_names = names;
     }
 
     /// Writes the encoded frame and its uploads into the slot's frame buffer, growing it and the store
@@ -1463,8 +1545,17 @@ impl Gpu {
         }
         stamp(device);
         let s = &self.slots[si];
-        match self.tier {
+        let mut names = CRT_PASS_NAMES;
+        match self.live {
+            Tier::Monitor => {
+                let host = self.monitor_host.as_mut().expect("the monitor exists in the Monitor tier");
+                let mut marks = monitor::Stamps::new(pool, si as u32 * STAMPS + stamps, STAMPS.saturating_sub(stamps));
+                host.crt.record(&host.shared, cb, si, self.output.render_pass, framebuffer, extent, &mut marks);
+                stamps += marks.written;
+                names = marks.names;
+            }
             Tier::Off => {
+                names[0] = "off";
                 let push = OffPush { picture_origin: origin, picture_size: size, scan: [ow as f32, h as f32], white: self.hdr_white_nits / 10_000.0 };
                 // SAFETY: `OffPush` is plain `repr(C)` data read for upload only.
                 let bytes = unsafe { std::slice::from_raw_parts((&push as *const OffPush).cast::<u8>(), std::mem::size_of::<OffPush>()) };
@@ -1522,7 +1613,8 @@ impl Gpu {
         }
         let timed = (stamps.saturating_sub(2) as u8, execute.is_some() && stamps > 0);
         (self.slots[si].timed_passes, self.slots[si].timed_card) = timed;
-        if self.tier == Tier::Crt
+        self.slots[si].timed_names = names;
+        if self.live == Tier::Crt
             && let Some(sized) = self.slots[si].sized.as_mut()
         {
             sized.lut_key = Some(lut_key);
@@ -1637,6 +1729,7 @@ impl Drop for Gpu {
         // the device is idle.
         unsafe {
             let _ = self.device.device_wait_idle();
+            self.destroy_monitor();
             self.destroy_slots(false);
             for (table, fb) in self.tone.take().into_iter().chain(self.mask.take()) {
                 self.device.destroy_framebuffer(fb, None);

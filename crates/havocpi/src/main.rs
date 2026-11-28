@@ -1,18 +1,23 @@
 //! H.A.V.O.C. for the Raspberry Pi and the desktop: the C64 Ultimate rail shooter's own game code,
-//! drawn by a Vulkan graphics card model through a CRT model, with eight emulated SIDs.
+//! drawn by a Vulkan graphics card model through a CRT monitor model, with eight emulated SIDs.
 mod app;
 mod audio;
 mod draw;
 mod input;
 
 const USAGE: &str = "H.A.V.O.C.
-  havoc [--fullscreen] [--stage 1..18] [--no-music] [--seconds S] [--screenshot FILE.png]
+  havoc [--fullscreen] [--crt monitor|classic|off] [--stage 1..18] [--no-music] [--seconds S]
+        [--screenshot FILE.png]
+
+--crt: monitor (the default) is the tube behind its curved glass, in its bezel; classic is the flat
+picture with scanlines and glow; off is the card's pixels as they are.
 
 Keys: W/A/S/D or arrows move, Space fires, Shift boosts; P pauses, Y story mode (title), F shows the
-frame rate, M the soundtrack player (title; , and . change the song); F1 CRT, F2 shadow mask,
-F3 curvature, F11 fullscreen, Esc quits. Gamepad: stick or D-pad, A fires, B/X/RB/RT boost, Start pauses.
+frame rate, M the soundtrack player (title; , and . change the song); F1 CRT (monitor, classic, off),
+F2 shadow mask, F3 curvature, F11 fullscreen, Esc quits. Gamepad: stick or D-pad, A fires, B/X/RB/RT boost, Start pauses.
 
-Environment: HAVOC_ASSETS (the directory holding music/), HAVOC_CRT=off, HAVOC_VSYNC=0, HAVOC_MASK=<0..1>.";
+Environment: HAVOC_ASSETS (the directory holding music/), HAVOC_CRT=monitor|classic|off
+(where --crt is not given), HAVOC_VSYNC=0, HAVOC_MASK=<0..1>.";
 
 fn options() -> Result<Option<app::Options>, String> {
     let mut o = app::Options::default();
@@ -22,6 +27,7 @@ fn options() -> Result<Option<app::Options>, String> {
         match arg.as_str() {
             "--fullscreen" => o.fullscreen = true,
             "--no-music" => o.music = false,
+            "--crt" => o.crt = Some(app::tier_named(&value("monitor, classic or off")?).ok_or("--crt needs monitor, classic or off")?),
             "--stage" => {
                 let stage: u8 = value("a stage, 1..18")?.parse().map_err(|_| "--stage needs a number 1..18".to_string())?;
                 if !(1..=havoc::assets::SEGMENT_COUNT).contains(&stage) {

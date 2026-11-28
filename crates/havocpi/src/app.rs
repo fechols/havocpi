@@ -18,7 +18,7 @@ use havoc::transition::TransitionAudio;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::gamepad::Button;
 use sdl3::keyboard::{Mod, Scancode};
-use shara_crt::{CrtConfig, Monitor, Presenter, Tier};
+use shara_crt::{CrtConfig, Monitor, MonitorRt, Presenter, Tier};
 use shara_gsp::png;
 
 use crate::audio::Audio;
@@ -45,6 +45,8 @@ pub struct Options {
     /// Start in this stage (0-based) instead of at the title.
     pub stage: Option<u8>,
     pub music: bool,
+    /// How the picture is shown (`None`: what `HAVOC_CRT` names, else the monitor).
+    pub crt: Option<Tier>,
     /// Quit after this long (smoke tests).
     pub seconds: Option<f64>,
     /// Before quitting, write what the window showed as a PNG.
@@ -52,7 +54,17 @@ pub struct Options {
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { fullscreen: false, stage: None, music: true, seconds: None, screenshot: None } }
+    fn default() -> Self { Options { fullscreen: false, stage: None, music: true, crt: None, seconds: None, screenshot: None } }
+}
+
+/// The tier `--crt` and `HAVOC_CRT` call `name`.
+pub fn tier_named(name: &str) -> Option<Tier> {
+    match name {
+        "monitor" => Some(Tier::Monitor),
+        "classic" | "crt" => Some(Tier::Crt),
+        "off" => Some(Tier::Off),
+        _ => None,
+    }
 }
 
 /// The directory holding `music/`: `HAVOC_ASSETS`, or `assets` beside the executable or any directory
@@ -90,10 +102,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     }
     let mut window = builder.build().map_err(|e| e.to_string())?;
     let extensions = window.vulkan_instance_extensions().map_err(|e| e.to_string())?;
-    let tier = if std::env::var("HAVOC_CRT").is_ok_and(|v| v == "off") { Tier::Off } else { Tier::Crt };
+    let tier = options.crt.or_else(|| std::env::var("HAVOC_CRT").ok().and_then(|v| tier_named(&v))).unwrap_or(Tier::Monitor);
     // HAVOC_VSYNC=0 presents without waiting for the display, to measure the renderer.
     let present_mode = if std::env::var("HAVOC_VSYNC").is_ok_and(|v| v == "0") { shara_crt::PresentMode::Mailbox } else { shara_crt::PresentMode::Fifo };
-    let mut config = CrtConfig { device_filter: shara_crt::device_filter_from_env(), tier, present_mode, monitor: Monitor::havoc(), ..CrtConfig::default() };
+    let mut config = CrtConfig { device_filter: shara_crt::device_filter_from_env(), tier, present_mode, monitor: Monitor::havoc(), monitor_rt: MonitorRt::havoc(), ..CrtConfig::default() };
     if let Some(strength) = std::env::var("HAVOC_MASK").ok().and_then(|s| s.parse().ok()) {
         config.monitor.mask_strength = Some(strength);
     }
@@ -148,8 +160,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let mut owed: Option<shara_gsp::Frame> = None;
     let (mut presents, mut presents_at_report, mut last_report, mut fps) = (0u64, 0u64, Instant::now(), 0.0f64);
     let (mut card_frames, mut card_commands, mut card_ns, mut card_timed, mut triangles_peak, mut dropped) = (0u64, 0u64, 0u64, 0u64, 0u16, 0u64);
-    // GPU time of the tier's passes, summed per pass: [0] the Off tier's one pass, [1] the CRT tier's six.
-    let mut tier_ns = [([0u64; 6], 0u64); 2];
+    // GPU time of each tier's passes, summed per pass: the passes' names, their sums, the presents timed.
+    let mut tier_ns: Vec<(Vec<&'static str>, [u64; 6], u64)> = Vec::new();
 
     'main: loop {
         let mut toggle_pause = false;
@@ -165,12 +177,24 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                     Scancode::Comma => game.step_menu_music(true),
                     Scancode::Period => game.step_menu_music(false),
                     Scancode::F1 => {
-                        let next = if presenter.tier() == Tier::Crt { Tier::Off } else { Tier::Crt };
+                        let next = match presenter.tier() {
+                            Tier::Monitor => Tier::Crt,
+                            Tier::Crt => Tier::Off,
+                            Tier::Off => Tier::Monitor,
+                        };
                         presenter.set_tier(next);
+                    }
+                    Scancode::F2 if presenter.tier() == Tier::Monitor => {
+                        let m = presenter.monitor_rt_mut();
+                        m.mask = if m.mask > 0.0 { 0.0 } else { MonitorRt::havoc().mask };
                     }
                     Scancode::F2 => {
                         let m = presenter.monitor_mut();
                         m.mask_strength = match m.mask_strength { None => Some(0.5), Some(_) => None };
+                    }
+                    Scancode::F3 if presenter.tier() == Tier::Monitor => {
+                        let m = presenter.monitor_rt_mut();
+                        m.curvature = if m.curvature > 0.0 { 0.0 } else { MonitorRt::havoc().curvature };
                     }
                     Scancode::F3 => {
                         let m = presenter.monitor_mut();
@@ -290,7 +314,12 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                 }
             }
             if report.passes > 0 {
-                let (sum, n) = &mut tier_ns[(report.passes > 1) as usize];
+                let names = &report.pass_names[..report.passes as usize];
+                let at = tier_ns.iter().position(|(n, ..)| n == names).unwrap_or_else(|| {
+                    tier_ns.push((names.to_vec(), [0; 6], 0));
+                    tier_ns.len() - 1
+                });
+                let (_, sum, n) = &mut tier_ns[at];
                 sum.iter_mut().zip(report.pass_ns).for_each(|(s, ns)| *s += ns);
                 *n += 1;
             }
@@ -312,11 +341,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         let gpu_time = if card_timed > 0 { format!(", {:.1} us of GPU time", card_ns as f64 / card_timed as f64 / 1000.0) } else { String::new() };
         println!("card: {card_frames} frames, {commands} commands a frame{gpu_time}; at most {triangles_peak} triangles, {dropped} dropped; {} gamepad(s)", inputs.gamepad_count());
     }
-    for ((sum, n), names) in tier_ns.iter().zip([&["off"][..], &["decode", "downsample", "blur-h", "blur-v", "beam", "composite"][..]]) {
-        if *n > 0 {
-            let passes: Vec<String> = names.iter().zip(sum).map(|(name, ns)| format!("{name} {:.1}", *ns as f64 / *n as f64 / 1000.0)).collect();
-            println!("passes: {} us of GPU time over {n} presents", passes.join(", "));
-        }
+    for (names, sum, n) in &tier_ns {
+        let passes: Vec<String> = names.iter().zip(sum).map(|(name, ns)| format!("{name} {:.1}", *ns as f64 / *n as f64 / 1000.0)).collect();
+        let total: u64 = sum.iter().take(names.len()).sum();
+        println!("passes: {}; {:.1} us of GPU time in all, over {n} presents", passes.join(", "), total as f64 / *n as f64 / 1000.0);
     }
     if let Some(audio) = &audio {
         println!("{}", audio.report());

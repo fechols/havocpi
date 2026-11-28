@@ -1,10 +1,12 @@
 //! The presenter: draws the virtual card's frames (`shara_gsp::Frame`, the card's commands) on the GPU and
 //! shows them through Vulkan. The card's frame, its bitmap store and its palette live on the GPU; one
-//! render pass draws each frame's commands as quads (`card`, docs/a2410.md). Two tiers show the frame:
-//! **Off**, the frame's pixels fitted to the window by whole numbers; and **Crt**, the physical model of
+//! render pass draws each frame's commands as quads (`card`, docs/a2410.md). Three tiers show the frame:
+//! **Off**, the frame's pixels fitted to the window by whole numbers; **Crt**, the physical model of
 //! a Commodore 1960 monitor (docs/crt.md): the analog video path, the electron beam integrated over the
 //! pixels, glow, the shadow mask at physical scale, P22 colour and the display
-//! mapping. The crate knows nothing about windows: the application creates the surface (SDL) and hands
+//! mapping; and **Monitor**, Chopper 2's monitor (`monitor`): the tube seen through its curved glass,
+//! with its yoke's errors, its dot triads, the room's light and a bezel. The crate knows nothing about
+//! windows: the application creates the surface (SDL) and hands
 //! it over, and a headless presenter renders to an image that can be read back: the golden hashes, the
 //! PNG dumps and the tests read the GPU's pictures this way.
 //!
@@ -13,11 +15,13 @@
 pub mod card;
 pub mod gpu;
 pub mod model;
+pub mod monitor;
 
 use shara_gsp::Frame;
 
 pub use gpu::{CrtError, PresentMode, PresentReport};
 pub use model::Monitor;
+pub use monitor::{Lean, MonitorRt};
 
 /// Which pass graph shows the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +30,9 @@ pub enum Tier {
     Off,
     /// The CRT model.
     Crt,
+    /// The monitor: the tube behind its curved glass, in its bezel (`monitor`; sRGB only, so the Crt tier
+    /// where the output is HDR10 or the device lacks its image formats).
+    Monitor,
 }
 
 /// Whether the output may be HDR10 (ten bits a channel, BT.2020 primaries, the PQ curve).
@@ -63,6 +70,10 @@ pub struct CrtConfig {
     /// HDR10: the display's peak luminance, nits; the picture's highlights end in a shoulder below it.
     pub hdr_peak_nits: f32,
     pub monitor: Monitor,
+    /// The Monitor tier's settings.
+    pub monitor_rt: MonitorRt,
+    /// The Monitor tier's cheaper passes (none: the full monitor).
+    pub lean: Lean,
 }
 
 impl Default for CrtConfig {
@@ -73,12 +84,14 @@ impl Default for CrtConfig {
             present_mode: PresentMode::Fifo,
             integer_scale: true,
             device_filter: None,
-            tier: Tier::Crt,
+            tier: Tier::Monitor,
             supersample: 1,
             hdr: HdrMode::Off,
             hdr_white_nits: 200.0,
             hdr_peak_nits: 1000.0,
             monitor: Monitor::default(),
+            monitor_rt: MonitorRt::default(),
+            lean: Lean::default(),
         }
     }
 }
@@ -136,6 +149,9 @@ impl Presenter {
     pub fn monitor(&self) -> &Monitor { &self.gpu.monitor }
     /// The monitor's parameters and front-panel controls; take effect at the next present.
     pub fn monitor_mut(&mut self) -> &mut Monitor { &mut self.gpu.monitor }
+    pub fn monitor_rt(&self) -> &MonitorRt { &self.gpu.monitor_rt }
+    /// The Monitor tier's settings; take effect at the next present.
+    pub fn monitor_rt_mut(&mut self) -> &mut MonitorRt { &mut self.gpu.monitor_rt }
 
     pub fn device_name(&self) -> &str { self.gpu.device_name() }
     /// Validation-layer messages of severity warning or error seen so far.
@@ -191,7 +207,10 @@ mod tests {
                 compiled += 1;
             }
         }
-        assert_eq!(compiled, 18, "fullscreen.vert, card.vert, card, off, off_hdr, decode, decode_wide, beam_lut, tone_lut, mask_lut, beam, beam_hdr, beam_light, downsample, blur, composite, composite_hdr, show");
+        assert_eq!(
+            compiled, 33,
+            "fullscreen.vert, card.vert, card, off, off_hdr, decode, decode_wide, beam_lut, tone_lut, mask_lut, beam, beam_hdr, beam_light, downsample, blur, composite, composite_hdr, show;              the monitor's: mon_fullscreen.vert, its ten passes and their four cheaper ones"
+        );
     }
 
     #[test]
@@ -602,6 +621,72 @@ mod tests {
         presenter.set_tier(Tier::Off);
         presenter.present_repeat().unwrap();
         assert_eq!(presenter.validation_messages(), 0);
+    }
+
+    /// The Monitor tier shows a white field as a lit tube in a dark bezel, at any window size, in a
+    /// capture and with its cheaper passes; switching tiers either way leaves the validation layer quiet.
+    #[test]
+    fn the_monitor_shows_the_picture_inside_its_bezel() {
+        if !gpu_tests_enabled() {
+            eprintln!("skipped: SHARA_GPU_TESTS=0");
+            return;
+        }
+        let _turn = turn();
+        let mut gsp = Gsp::new(Mode::HAVOC);
+        gsp.set_palet_entry(1, [255, 255, 255]);
+        let (w, h) = (Mode::HAVOC.overlay_width as u32, Mode::HAVOC.height as u32);
+        let mut white = || {
+            gsp.begin_frame();
+            gsp.fill_rect_color(Rect::new(0, 0, w, h), 1);
+            gsp.take_frame()
+        };
+        let (first, second) = (white(), white());
+        for lean in [Lean::default(), Lean::ALL] {
+            let config = CrtConfig { monitor: Monitor::havoc(), monitor_rt: MonitorRt::havoc(), lean, ..config(Tier::Monitor) };
+            let mut presenter = Presenter::new_headless(&config, (1280, 720)).unwrap();
+            let report = presenter.present(&first).unwrap();
+            assert_eq!(report.passes, 0, "nothing is timed before a slot has drawn");
+            presenter.present_repeat().unwrap();
+            let report = presenter.present(&second).unwrap();
+            if report.passes > 0 {
+                let names = &report.pass_names[..report.passes as usize];
+                let expected: &[&str] = if lean == Lean::ALL { &["geo", "trace", "glow", "beam", "face"] } else { &["geo", "signal", "spot", "glow", "beam", "face"] };
+                assert_eq!(names, expected);
+            }
+            let rgba = presenter.read_back().unwrap();
+            assert_eq!(rgba.len(), 1280 * 720 * 4);
+            let px = |x: usize, y: usize| &rgba[(y * 1280 + x) * 4..(y * 1280 + x) * 4 + 3];
+            // The picture is 4:3 in the middle of the window: 960 wide, from x = 160.
+            let mean = |x0: usize, y0: usize| {
+                let mut sum = 0u32;
+                for y in y0..y0 + 16 {
+                    for x in x0..x0 + 16 {
+                        sum += px(x, y).iter().map(|&v| v as u32).sum::<u32>();
+                    }
+                }
+                sum as f32 / (16.0 * 16.0 * 3.0)
+            };
+            let (centre, beside, corner) = (mean(632, 352), mean(40, 352), mean(170, 4));
+            assert!(centre > 120.0, "the tube's centre is lit: {centre} on {}", presenter.device_name());
+            assert!(beside < centre * 0.5, "the window beside the tube is not the picture: {beside} against {centre}");
+            assert!(corner < centre * 0.5, "the bezel's corner is not the picture: {corner} against {centre}");
+            assert_eq!(presenter.validation_messages(), 0, "validation layer complained");
+            presenter.resize((900, 700));
+            presenter.present_repeat().unwrap();
+            assert_eq!(presenter.read_back().unwrap().len(), 900 * 700 * 4);
+            let shot = presenter.capture((640, 480)).unwrap();
+            assert_eq!(shot.len(), 640 * 480 * 4);
+            assert!(shot[(240 * 640 + 320) * 4 + 1] > 120, "the capture shows the white field");
+            for tier in [Tier::Crt, Tier::Monitor, Tier::Off, Tier::Monitor] {
+                presenter.set_tier(tier);
+                presenter.present_repeat().unwrap();
+                presenter.present_repeat().unwrap();
+            }
+            presenter.monitor_rt_mut().curvature = 0.0;
+            presenter.monitor_rt_mut().mask = 0.0;
+            presenter.present_repeat().unwrap();
+            assert_eq!(presenter.validation_messages(), 0, "validation layer complained");
+        }
     }
 
     /// A scanline's light is shared out among the rows it crosses whatever their number: a dark grey
