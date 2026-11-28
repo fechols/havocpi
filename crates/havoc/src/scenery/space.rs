@@ -221,11 +221,13 @@ const MOON_FACES: [[u8; 4]; 20] = [
     [23, 24, 6, 0],
 ];
 
-#[derive(Clone, Copy)]
-struct BodyFace {
-    xy: [[f32; 2]; 3],
-    z: f32,
-    color: u8,
+/// One flat face of a body as the C64 paints it: its corners about the disc's centre, its depth (the
+/// markings lie in front of the disc) and colour.
+#[derive(Clone, Copy, Debug)]
+pub struct BodyFace {
+    pub xy: [[f32; 2]; 3],
+    pub z: f32,
+    pub color: u8,
 }
 
 const fn body_faces<const N: usize>(points: &[[f32; 2]], faces: &[[u8; 4]; N]) -> [BodyFace; N] {
@@ -261,9 +263,29 @@ const fn body_faces<const N: usize>(points: &[[f32; 2]], faces: &[[u8; 4]; N]) -
 static PLANET: [BodyFace; 16] = body_faces(&PLANET_POINTS, &PLANET_FACES);
 static MOON: [BodyFace; 20] = body_faces(&MOON_POINTS, &MOON_FACES);
 
+/// A body's painted faces, disc first, then its markings in the order they are painted.
+pub fn body_art(body: crate::Body) -> &'static [BodyFace] {
+    match body {
+        crate::Body::Planet => &PLANET,
+        crate::Body::Moon => &MOON,
+    }
+}
+
+/// A body's disc: its radius and the depth it is painted at.
+pub fn body_disc(body: crate::Body) -> (f32, f32) {
+    match body {
+        crate::Body::Planet => (900.0, 2800.0),
+        crate::Body::Moon => (950.0, 2800.0),
+    }
+}
+
 #[inline(never)]
-fn body(sink: &mut SceneSink<'_>, x: f32, y: f32, faces: &[BodyFace]) {
-    for face in faces {
+fn body(sink: &mut SceneSink<'_>, x: f32, y: f32, kind: crate::Body) {
+    let (radius, z) = body_disc(kind);
+    if sink.backdrop(crate::Backdrop::Body { body: kind, centre: Vec3::new(x, y, z), radius, fade: 0.0 }) {
+        return;
+    }
+    for face in body_art(kind) {
         let p = |corner: usize| {
             let xy = face.xy[corner];
             Vec3::new(x + xy[0], y + xy[1], face.z)
@@ -274,7 +296,7 @@ fn body(sink: &mut SceneSink<'_>, x: f32, y: f32, faces: &[BodyFace]) {
 
 #[inline(never)]
 fn planet(sink: &mut SceneSink<'_>, x: f32, y: f32) {
-    body(sink, x, y, &PLANET);
+    body(sink, x, y, crate::Body::Planet);
 }
 
 /// Scenery rock shape in 1/128ths of its radius, fitted by
@@ -405,7 +427,7 @@ pub fn scenic_asteroid(sink: &mut SceneSink<'_>, context: &Decoration) {
 pub fn scenic_moon(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context);
-    body(sink, 1500.0, 250.0 - travel, &MOON);
+    body(sink, 1500.0, 250.0 - travel, crate::Body::Moon);
     let ticks = clock(context);
     for i in 0..3 {
         let z = 2150.0 - cycle(ticks + i as f32 * 85.0, 256.0);
@@ -669,7 +691,7 @@ mod tests {
         for moon in [false, true] {
             let mut scene = Capture::default();
             if moon {
-                body(&mut scene, 1500.0, 250.0, &MOON);
+                body(&mut scene, 1500.0, 250.0, crate::Body::Moon);
             } else {
                 planet(&mut scene, -2300.0, 650.0);
             }

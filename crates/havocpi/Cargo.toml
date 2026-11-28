@@ -13,7 +13,6 @@ path = "src/main.rs"
 [dependencies]
 havoc = { path = "../havoc" }
 havoc-audio = { path = "../havoc-audio" }
-shara-gsp = { path = "../shara-gsp" }
 shara-crt = { path = "../shara-crt" }
 ash = "0.38"
 

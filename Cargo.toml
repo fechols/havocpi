@@ -1,7 +1,7 @@
 # H.A.V.O.C. for the Raspberry Pi: the C64 Ultimate rail shooter on Vulkan, shown through a CRT model.
 [workspace]
 resolver = "3"
-members = ["crates/havoc", "crates/shara-gsp", "crates/shara-crt", "crates/havoc-audio", "crates/havocpi"]
+members = ["crates/havoc", "crates/shara-crt", "crates/havoc-audio", "crates/havocpi"]
 
 [workspace.package]
 version = "0.1.0"

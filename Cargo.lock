@@ -88,7 +88,6 @@ dependencies = [
  "havoc-audio",
  "sdl3",
  "shara-crt",
- "shara-gsp",
 ]
 
 [[package]]
@@ -283,12 +282,7 @@ name = "shara-crt"
 version = "0.1.0"
 dependencies = [
  "ash",
- "shara-gsp",
 ]
-
-[[package]]
-name = "shara-gsp"
-version = "0.1.0"
 
 [[package]]
 name = "shlex"

@@ -19,7 +19,7 @@ use sdl3::event::{Event, WindowEvent};
 use sdl3::gamepad::Button;
 use sdl3::keyboard::{Mod, Scancode};
 use shara_crt::{CrtConfig, Monitor, MonitorRt, Presenter, Tier};
-use shara_gsp::png;
+use shara_crt::png;
 
 use crate::audio::Audio;
 use crate::draw::{self, Painter};
@@ -164,10 +164,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let (mut paused, mut was_paused, mut show_fps) = (false, false, false);
     let mut drawn: Option<draw::Options> = None;
     let mut dirty = true;
-    // A frame the card drew that a minimized window could not show yet.
-    let mut owed: Option<shara_gsp::Frame> = None;
+    // A frame a minimized window could not show yet.
+    let mut owed: Option<shara_crt::Frame> = None;
     let (mut presents, mut presents_at_report, mut last_report, mut fps) = (0u64, 0u64, Instant::now(), 0.0f64);
-    let (mut card_frames, mut card_commands, mut card_ns, mut card_timed, mut triangles_peak, mut dropped) = (0u64, 0u64, 0u64, 0u64, 0u16, 0u64);
+    let (mut frames, mut quads, mut picture_ns, mut picture_timed, mut faces_peak, mut cast_peak) = (0u64, 0u64, 0u64, 0u64, 0u16, 0u16);
     // GPU time of each tier's passes, summed per pass: the passes' names, their sums, the presents timed.
     let mut tier_ns: Vec<(Vec<&'static str>, [u64; 6], u64)> = Vec::new();
 
@@ -292,8 +292,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                 game.prepare_damage_feedback_frame();
                 let bank = AssetBank::new(&models[stage]).expect("validated at start");
                 let (frame, held) = painter.frame(&mut game, &bank, &segment, &o);
-                triangles_peak = triangles_peak.max(held.triangles);
-                dropped += held.dropped as u64;
+                faces_peak = faces_peak.max(held.triangles);
+                cast_peak = cast_peak.max(held.cast);
                 owed = Some(frame);
                 (drawn, dirty) = (Some(o), false);
             }
@@ -318,11 +318,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             std::thread::sleep(Duration::from_millis(10));
         } else {
             if fresh {
-                card_frames += 1;
-                card_commands += report.commands as u64;
-                if let Some(ns) = report.card_ns {
-                    card_ns += ns;
-                    card_timed += 1;
+                frames += 1;
+                quads += report.quads as u64;
+                if let Some(ns) = report.picture_ns {
+                    picture_ns += ns;
+                    picture_timed += 1;
                 }
             }
             if report.passes > 0 {
@@ -349,9 +349,9 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
 
     let seconds = start.elapsed().as_secs_f64();
     println!("{presents} presents in {seconds:.1} s ({:.1} per second), {} validation messages", presents as f64 / seconds, presenter.validation_messages());
-    if let Some(commands) = card_commands.checked_div(card_frames) {
-        let gpu_time = if card_timed > 0 { format!(", {:.1} us of GPU time", card_ns as f64 / card_timed as f64 / 1000.0) } else { String::new() };
-        println!("card: {card_frames} frames, {commands} commands a frame{gpu_time}; at most {triangles_peak} triangles, {dropped} dropped; {} gamepad(s)", inputs.gamepad_count());
+    if let Some(quads) = quads.checked_div(frames) {
+        let gpu_time = if picture_timed > 0 { format!(", {:.1} us of GPU time", picture_ns as f64 / picture_timed as f64 / 1000.0) } else { String::new() };
+        println!("picture: {frames} frames, {quads} quads a frame{gpu_time}; at most {faces_peak} faces drawn and {cast_peak} casting only; {} gamepad(s)", inputs.gamepad_count());
     }
     for (names, sum, n) in &tier_ns {
         let passes: Vec<String> = names.iter().zip(sum).map(|(name, ns)| format!("{name} {:.1}", *ns as f64 / *n as f64 / 1000.0)).collect();

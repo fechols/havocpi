@@ -12,13 +12,12 @@ mon_globals.glsl ac49306c - glslang-11:16.2.0
 mon_signal.glsl 544ba59b - glslang-11:16.2.0
 mon_spot.glsl e87e00c1 - glslang-11:16.2.0
 pq.glsl a8460c66 - glslang-11:16.2.0
+world_globals.glsl 6e61bc8b - glslang-11:16.2.0
 beam.frag 3380fff8 91a3f478 glslang-11:16.2.0
 beam_hdr.frag 0a7f62f3 375a3767 glslang-11:16.2.0
 beam_light.frag f4860fb1 9fe87ca5 glslang-11:16.2.0
 beam_lut.frag 25d32260 16460b27 glslang-11:16.2.0
 blur.frag 9dc2e3e3 994e1501 glslang-11:16.2.0
-card.frag c1f8c5fe b8b27e50 glslang-11:16.2.0
-card.vert 9ba66f8a 2a191c42 glslang-11:16.2.0
 composite.frag 86b598da c8aac3c9 glslang-11:16.2.0
 composite_hdr.frag bc4019bf f868b29d glslang-11:16.2.0
 decode.frag c48f5c25 772133f7 glslang-11:16.2.0
@@ -43,5 +42,10 @@ mon_spot_converged.frag aec13fde 8f4eed11 glslang-11:16.2.0
 mon_trace.frag 6c0f6c85 b2141a58 glslang-11:16.2.0
 off.frag 185e9519 686ab67c glslang-11:16.2.0
 off_hdr.frag dfca360d 1902e72d glslang-11:16.2.0
+quad.frag 7feb977e 2d65cdc9 glslang-11:16.2.0
+quad.vert 8de2c9ae f8f833ea glslang-11:16.2.0
+shadow.vert a3a334f7 3bdd7e25 glslang-11:16.2.0
 show.frag 91811440 319e83b9 glslang-11:16.2.0
 tone_lut.frag 2d1203de 4d9f95e6 glslang-11:16.2.0
+world.frag 5ccbdf62 0b02daa8 glslang-11:16.2.0
+world.vert 412e64c0 2eadad61 glslang-11:16.2.0

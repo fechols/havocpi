@@ -89,12 +89,39 @@ impl core::ops::SubAssign for Vec3 {
 
 // The player, selected ground actors and the Dreadnought preserve coverage
 // against exterior terrain and ground shadows without changing foreground order.
-pub(crate) const TERRAIN_CLEAR_GEOMETRY: u8 = 0x20;
-pub(crate) const EXTERIOR_TERRAIN: u8 = 0x40;
+pub const TERRAIN_CLEAR_GEOMETRY: u8 = 0x20;
+pub const EXTERIOR_TERRAIN: u8 = 0x40;
 // Preparation-only identity: only the player's hull and attached exhaust.
-pub(crate) const PLAYER_GEOMETRY: u8 = 0x80;
+pub const PLAYER_GEOMETRY: u8 = 0x80;
+/// Fixed camera-space backdrop geometry painted on the sky (`GeometrySink::triangle`'s flags).
+pub use game::STATIC_SKY;
+/// A far body of the orbital scenes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Body {
+    Planet,
+    Moon,
+}
+
+/// A piece of the far backdrop that a host may draw as a solid model instead of the flat faces the C64
+/// paints (`GeometrySink::backdrop`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Backdrop {
+    /// One peak of a skyline: the flat triangle it is painted as (camera space, after a crossing's blend
+    /// and the sky's parallax drift), its colour, and the drift: how far the parallax moved it (already
+    /// subtracted from its corners).
+    Peak { points: [Vec3; 3], color: u8, drift: [f32; 2] },
+    /// The planet or the moon: the centre and radius of the disc it is painted as (camera space), and the
+    /// victory fade's clock (0: none; `victory::fade_color`).
+    Body { body: Body, centre: Vec3, radius: f32, fade: f32 },
+}
+
 pub trait GeometrySink {
     fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8);
+    /// Takes a piece of the far backdrop to draw as a model of its own: `true`, and the flat faces are
+    /// not emitted. By default the sink takes none.
+    fn backdrop(&mut self, _piece: Backdrop) -> bool {
+        false
+    }
     /// Avoid building decorative silhouettes when this scene has no shadow plane.
     fn shadow_enabled(&self) -> bool {
         false
@@ -110,6 +137,9 @@ pub trait GeometrySink {
     }
     /// Preserve foreground-first tie order when scenery was projected first.
     fn scenery_last(&mut self, _: u16) {}
+    /// A model's faces follow, in their authored order: where two of them lie in one plane (a marking on
+    /// a hull) the later one is on top.
+    fn begin_mesh(&mut self) {}
     /// Draw one mesh instance. The default is the reference path below; the
     /// native scene sink overrides it with the asm mesh kernel.
     #[allow(clippy::too_many_arguments)]
@@ -161,6 +191,7 @@ pub fn emit_mesh_reference(
     half: bool,
 ) {
     const CACHED_VERTICES: usize = 128;
+    sink.begin_mesh();
     let mut vertices = [Vec3::ZERO; CACHED_VERTICES];
     let transform = MeshTransform {
         position,

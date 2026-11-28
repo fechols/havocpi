@@ -5,7 +5,7 @@ use crate::game::STATIC_SKY;
 use crate::{GeometrySink, Vec3, EXTERIOR_TERRAIN};
 #[cfg(test)]
 mod cave_tests;
-mod space;
+pub mod space;
 
 pub type SceneSink<'a> = dyn GeometrySink + 'a;
 
@@ -448,6 +448,10 @@ fn backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: f32, drop: f32)
             for point in &mut points {
                 point.y -= drop;
             }
+        }
+        // The skyline's peaks (the clouds stay painted on the sky).
+        if face < 5 && sink.backdrop(crate::Backdrop::Peak { points, color, drift: [0.0; 2] }) {
+            continue;
         }
         // STATIC_SKY marks the far backdrop for the projector's parallax
         // drift, also while a crossing blends it, so the drift never jumps.

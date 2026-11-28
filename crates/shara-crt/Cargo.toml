@@ -1,6 +1,6 @@
 [package]
 name = "shara-crt"
-description = "Seven Heavens of Shara: the Vulkan presenter that shows the virtual A2410 through a CRT model"
+description = "Seven Heavens of Shara: the Vulkan presenter: draws the picture (quads and a shadowed 3D world) and shows it through a CRT model"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,6 @@ rust-version.workspace = true
 
 [dependencies]
 ash = "0.38"
-shara-gsp = { path = "../shara-gsp" }
 
 [lints]
 workspace = true

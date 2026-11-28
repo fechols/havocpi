@@ -2,8 +2,10 @@
 //! drawn by a Vulkan graphics card model through a CRT monitor model, with eight emulated SIDs.
 mod app;
 mod audio;
+mod backdrop;
 mod draw;
 mod input;
+mod world;
 
 const USAGE: &str = "H.A.V.O.C.
   havoc [--fullscreen] [--crt monitor|classic|off] [--stage 1..18] [--no-music] [--seconds S]

@@ -1,7 +1,6 @@
-//! The presenter: draws the virtual card's frames (`shara_gsp::Frame`, the card's commands) on the GPU and
-//! shows them through Vulkan. The card's frame, its bitmap store and its palette live on the GPU; one
-//! render pass draws each frame's commands as quads (`card`, docs/a2410.md). Three tiers show the frame:
-//! **Off**, the frame's pixels fitted to the window by whole numbers; **Crt**, the physical model of
+//! The presenter: draws each frame's picture (`frame::Frame`: a clear colour, 2D quads and a 3D world with
+//! a depth buffer and shadows) on the GPU and shows it through Vulkan. Three tiers show the picture:
+//! **Off**, the picture's pixels fitted to the window by whole numbers; **Crt**, the physical model of
 //! a Commodore 1960 monitor (docs/crt.md): the analog video path, the electron beam integrated over the
 //! pixels, glow, the shadow mask at physical scale, P22 colour and the display
 //! mapping; and **Monitor**, Chopper 2's monitor (`monitor`): the tube seen through its curved glass,
@@ -12,13 +11,13 @@
 //!
 //! Shaders are GLSL in `shaders/`, compiled by `python tools/shaders.py build` into committed SPIR-V;
 //! `manifest.txt` pins their checksums and `shaders_are_current` fails when they drift.
-pub mod card;
+pub mod frame;
 pub mod gpu;
 pub mod model;
 pub mod monitor;
+pub mod png;
 
-use shara_gsp::Frame;
-
+pub use frame::{Frame, Image, Picture, Quad, World, WorldVertex, WorldView};
 pub use gpu::{CrtError, PresentMode, PresentReport};
 pub use model::Monitor;
 pub use monitor::{Lean, MonitorRt};
@@ -26,7 +25,7 @@ pub use monitor::{Lean, MonitorRt};
 /// Which pass graph shows the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
-    /// The card's frame as it is, integer-scaled: accessibility and pixel review.
+    /// The picture as it is, integer-scaled: accessibility and pixel review.
     Off,
     /// The CRT model.
     Crt,
@@ -120,14 +119,12 @@ impl Presenter {
     /// The window's new size in pixels.
     pub fn resize(&mut self, size: (u32, u32)) { self.gpu.resize(size); }
 
-    /// Draws a new card frame on the GPU and shows it (and presents it, when windowed). Every frame a
-    /// card hands over must be presented, in order (`CrtError::Card` otherwise); presenting one again
-    /// only repeats its picture. A minimized window shows nothing (`PresentReport::hidden`): the frame is
-    /// not applied then, and is presented again when the window is back.
+    /// Draws a frame's picture on the GPU and shows it (and presents it, when windowed). A minimized
+    /// window shows nothing (`PresentReport::hidden`): present the frame again when the window is back.
     pub fn present(&mut self, frame: &Frame) -> Result<PresentReport, CrtError> { self.gpu.present(Some(frame)) }
 
-    /// Draws again: the same card frame at a new host refresh (the picture is the same;
-    /// in the physical persistence mode a repeat is dark).
+    /// Shows the last picture again at a new host refresh (in the physical persistence mode a repeat is
+    /// dark).
     pub fn present_repeat(&mut self) -> Result<PresentReport, CrtError> { self.gpu.present(None) }
 
     /// The last rendered image as tightly packed RGBA8 (headless presenters only).
@@ -184,11 +181,8 @@ pub mod testing {
 mod tests {
     use super::testing::{config, gpu_tests_enabled, turn};
     use super::*;
-    use shara_gsp::frame::fnv1a;
-    use shara_gsp::fuzz::{Rng, load_random, scribble};
-    use shara_gsp::op::{ImageKind, OverlayKind, Protect, triangle_covers, zoom_source};
-    use shara_gsp::pixel::{effective_alpha, mix};
-    use shara_gsp::{Gsp, Mode, Ppop, Rect, png::crc32};
+    use crate::frame::{Image, Picture, Quad, World, WorldVertex, WorldView};
+    use crate::png::crc32;
     use std::path::Path;
 
     #[test]
@@ -208,212 +202,37 @@ mod tests {
             }
         }
         assert_eq!(
-            compiled, 33,
-            "fullscreen.vert, card.vert, card, off, off_hdr, decode, decode_wide, beam_lut, tone_lut, mask_lut, beam, beam_hdr, beam_light, downsample, blur, composite, composite_hdr, show;              the monitor's: mon_fullscreen.vert, its ten passes and their four cheaper ones"
+            compiled, 36,
+            "fullscreen.vert, off, off_hdr, decode, decode_wide, beam_lut, tone_lut, mask_lut, beam, beam_hdr, beam_light, downsample, blur, composite, composite_hdr, show; the picture's: quad.vert, quad, world.vert, world, shadow.vert; the monitor's: mon_fullscreen.vert, its ten passes and their four cheaper ones"
         );
     }
 
     #[test]
     fn shader_constants_match_the_rust_side() {
-        use shara_gsp::op::{FLAG_BLEND, FLAG_SCAN, FLAG_TRANSPARENT};
-        let frag = include_str!("../shaders/card.frag");
-        let vert = include_str!("../shaders/card.vert");
-        let constant = |text: &str, name: &str| -> u32 {
-            let line = text.lines().find(|l| l.starts_with(&format!("const uint {name} = "))).unwrap_or_else(|| panic!("{name} in the card's shaders"));
-            line.rsplit(' ').next().unwrap().trim_end_matches(';').trim_end_matches('u').parse().unwrap()
-        };
-        assert_eq!((constant(frag, "KIND_FILL"), constant(frag, "KIND_EXPAND"), constant(frag, "KIND_ZOOM")), (ImageKind::Fill as u32, ImageKind::Expand as u32, ImageKind::Zoom as u32));
-        assert_eq!(constant(frag, "KIND_TRI"), ImageKind::Triangle as u32);
-        assert_eq!((OverlayKind::Fill as u32, OverlayKind::Expand as u32), (ImageKind::Fill as u32, ImageKind::Expand as u32), "overlay commands are drawn as their image kinds");
-        assert_eq!((constant(frag, "FLAG_TRANSPARENT"), constant(frag, "FLAG_BLEND"), constant(frag, "FLAG_SCAN"), constant(vert, "FLAG_SCAN")), (FLAG_TRANSPARENT, FLAG_BLEND, FLAG_SCAN, FLAG_SCAN));
-        assert!(frag.contains("a & 4095u") && frag.contains("(a >> 12) & 4095u") && frag.contains("a >> 24"), "store_byte addresses a 4096 x 4096 layer");
-        assert_eq!((card::STORE_WIDTH, card::STORE_ROWS), (4096, 4096));
         let globals = include_str!("../shaders/globals.glsl");
         assert!(globals.contains(&format!("const float LUT_COLUMNS = {}.0;", gpu::LUT_WIDTH / 4)), "the weight table is four blocks of LUT_COLUMNS");
         assert!(globals.contains(&format!("const float TONE_SIZE = {}.0;", gpu::TONE_WIDTH)), "the sRGB code table has TONE_SIZE texels");
         assert!(globals.contains(&format!("const vec2 MASK_SIZE = vec2({}.0, {}.0);", gpu::MASK_SIZE.0, gpu::MASK_SIZE.1)), "the mask's table has MASK_SIZE texels");
-    }
-
-    /// The reference picture of a card's frames (tests only: the CPU model of what `card.frag` draws): the
-    /// scan-out as RGB, and for every scan pixel how many blends lie on it since it was last replaced
-    /// (the GPU's eight-bit blend may round each one a step away from `pixel::mix`).
-    struct Reference {
-        store: Vec<u8>,
-        rgb: Vec<[u8; 3]>,
-        blends: Vec<u8>,
-        /// The protected bit of every scan pixel (`Protect`).
-        protected: Vec<bool>,
-    }
-
-    impl Reference {
-        fn new() -> Reference { Reference { store: Vec::new(), rgb: Vec::new(), blends: Vec::new(), protected: Vec::new() } }
-
-        fn byte(&self, a: u32) -> u8 { self.store[a as usize] }
-
-        fn draw(&mut self, f: &Frame) {
-            for u in &f.uploads {
-                let end = u.base as usize + u.bytes.len();
-                if self.store.len() < end {
-                    self.store.resize(end, 0);
-                }
-                self.store[u.base as usize..end].copy_from_slice(&u.bytes);
-            }
-            let (w, h, aspect) = (f.mode.overlay_width as i32, f.mode.height as i32, f.mode.pixel_aspect as i32);
-            self.rgb = vec![f.palette[0]; (w * h) as usize];
-            self.blends = vec![0; (w * h) as usize];
-            self.protected = vec![false; (w * h) as usize];
-            for c in &f.image_cmds {
-                for y in c.rect.y..c.rect.bottom().min(h) {
-                    for x in c.rect.x..c.rect.right() {
-                        let (lx, ly) = (c.sx + x - c.rect.x, c.sy + y - c.rect.y);
-                        let (index, at) = match c.kind {
-                            ImageKind::Fill => (c.fcolor, (lx, ly)),
-                            ImageKind::Triangle if triangle_covers(&c.tri, x, y) => (c.fcolor, (lx, ly)),
-                            ImageKind::Triangle => continue,
-                            ImageKind::Blit => (self.byte(c.base + ly as u32 * c.pitch + lx as u32), (lx, ly)),
-                            ImageKind::Expand => {
-                                let bits = self.byte(c.base + ly as u32 * c.pitch + lx as u32 / 8);
-                                (if bits & (0x80 >> (lx & 7)) != 0 { c.fcolor } else { c.bcolor }, (lx, ly))
-                            }
-                            ImageKind::Zoom => match zoom_source(c, x, y) {
-                                Some((fx, fy)) => (self.byte(c.base + fy * c.pitch + fx), (fx as i32, fy as i32)),
-                                None => continue,
-                            },
-                        };
-                        if c.transparent && index == 0 {
-                            continue;
-                        }
-                        let alpha = match c.ppop {
-                            Ppop::Replace => None,
-                            Ppop::Blend => {
-                                let map = if c.abase != 0 && c.kind != ImageKind::Expand { self.byte(c.abase + at.1 as u32 * c.apitch + at.0 as u32) } else { 255 };
-                                Some(effective_alpha(c.alpha, map))
-                            }
-                        };
-                        if alpha == Some(0) {
-                            continue;
-                        }
-                        let colour = f.palette[index as usize];
-                        for sx in x * aspect..((x + 1) * aspect).min(w) {
-                            let i = (y * w + sx) as usize;
-                            match alpha {
-                                None if c.protect == Protect::Respect && self.protected[i] => {}
-                                None => {
-                                    (self.rgb[i], self.blends[i]) = (colour, 0);
-                                    self.protected[i] |= c.protect == Protect::Set;
-                                }
-                                Some(a) => {
-                                    let d = self.rgb[i];
-                                    self.rgb[i] = [mix(colour[0], d[0], a), mix(colour[1], d[1], a), mix(colour[2], d[2], a)];
-                                    self.blends[i] = self.blends[i].saturating_add(1);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            for c in &f.overlay_cmds {
-                let colour = f.overlay_palette[c.value as usize - 1];
-                for y in c.rect.y..c.rect.bottom() {
-                    for x in c.rect.x..c.rect.right() {
-                        let (bx, by) = (c.sx + (x - c.rect.x) as u32, c.sy + (y - c.rect.y) as u32);
-                        let set = c.kind == OverlayKind::Fill || self.byte(c.base + by * c.pitch + bx / 8) & (0x80 >> (bx & 7)) != 0;
-                        if set {
-                            let i = (y * w + x) as usize;
-                            (self.rgb[i], self.blends[i]) = (colour, 0);
-                        }
-                    }
-                }
-            }
+        let world = include_str!("../shaders/world_globals.glsl");
+        for (name, value) in [("WORLD_UNSHADOWED", WorldVertex::UNSHADOWED), ("WORLD_CAST_ONLY", WorldVertex::CAST_ONLY), ("WORLD_BACKDROP", WorldVertex::BACKDROP)] {
+            assert!(world.contains(&format!("const uint {name} = {value}u;")), "{name}");
         }
-
-        /// Compares the GPU's picture with the reference: exact where nothing blended, within one step
-        /// per blend elsewhere. Returns the number of pixels that differ at all.
-        fn check(&self, got: &[[u8; 3]], width: usize, what: &str) -> usize {
-            assert_eq!(got.len(), self.rgb.len(), "{what}: the picture's size");
-            let mut inexact = 0;
-            for (i, (g, want)) in got.iter().zip(&self.rgb).enumerate() {
-                let off = (0..3).map(|k| g[k].abs_diff(want[k])).max().unwrap();
-                assert!(off <= self.blends[i], "{what}: scan pixel ({}, {}) is {g:?}, the reference {want:?} after {} blend(s)", i % width, i / width, self.blends[i]);
-                inexact += (off > 0) as usize;
-            }
-            inexact
-        }
-    }
-
-    /// Presents the card's pending frame on a headless Off-tier presenter of the scan-out's size and
-    /// returns the frame and its picture.
-    fn show(p: &mut Presenter, g: &mut Gsp) -> (Frame, Vec<[u8; 3]>) {
-        let f = g.take_frame();
-        p.present(&f).unwrap();
-        (f, picture(p))
     }
 
     fn picture(p: &mut Presenter) -> Vec<[u8; 3]> { p.read_back().unwrap().chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect() }
 
-    fn headless(mode: Mode) -> Presenter { Presenter::new_headless(&config(Tier::Off), (mode.overlay_width as u32, mode.height as u32)).unwrap() }
+    const VGA: Picture = Picture { width: 640, height: 480, refresh_mhz: 60_000 };
+    /// The picture the CRT tests show: 4:3 at 540 lines.
+    const TUBE: Picture = Picture { width: 720, height: 540, refresh_mhz: 60_000 };
 
-    fn entry(i: u8) -> [u8; 3] { [i, 255 - i, i.wrapping_mul(7)] }
+    fn headless(p: Picture) -> Presenter { Presenter::new_headless(&config(Tier::Off), (p.width, p.height)).unwrap() }
 
-    fn test_palette(gsp: &mut Gsp) {
-        for i in 0..=255u8 {
-            gsp.set_palet_entry(i, entry(i));
-        }
-        gsp.set_overlay_lut([[255, 255, 255], [255, 200, 64], [24, 24, 40]]);
-    }
+    /// A frame of one colour.
+    fn field(p: Picture, rgb: [u8; 3]) -> Frame { Frame::new(p, rgb) }
 
-    /// Triangles fill the pixels `triangle_covers` names, in wide pixels, clipped to their window; a
-    /// protected pixel keeps its colour under `Protect::Respect` and takes any other command's.
-    #[test]
-    fn triangles_and_protected_pixels_draw_as_the_reference_says() {
-        if !gpu_tests_enabled() {
-            eprintln!("skipped: SHARA_GPU_TESTS=0");
-            return;
-        }
-        let _turn = turn();
-        let mode = Mode::HAVOC;
-        let mut p = headless(mode);
-        let mut g = Gsp::new(mode);
-        test_palette(&mut g);
-        let mut reference = Reference::new();
-        let mut rng = Rng(0x4841_564f);
-        for round in 0..6 {
-            g.begin_frame();
-            let (px, py, pw, ph) = Mode::HAVOC_PICTURE;
-            g.env.clip = Rect::new(0, 0, mode.width as u32, mode.height as u32);
-            g.env.origin = (0, 0);
-            g.fill_rect_color(Rect::new(0, 0, mode.width as u32, mode.height as u32), 14);
-            g.env.clip = Rect::new(px, py, pw, ph);
-            g.env.origin = (px + round, py - round);
-            // Quarter pixels, so centres also land exactly on edges.
-            let mut coordinate = |span: u32, far: bool| if far { rng.below(64_000) as f32 / 4.0 - 8000.0 } else { rng.below(span * 4 + 160) as f32 / 4.0 - 20.0 };
-            for i in 0..220u32 {
-                let far = i % 23 == 0;
-                let v = [(); 3].map(|_| (coordinate(pw, far), coordinate(ph, far)));
-                let protect = match i % 7 {
-                    0 | 1 => Protect::Set,
-                    2..=4 => Protect::Respect,
-                    _ => Protect::Keep,
-                };
-                g.fill_triangle(v, 1 + (i % 250) as u8, protect);
-            }
-            // Slivers and shared edges: a fan around one point leaves no gap and no pixel drawn twice.
-            let fan = [(20.25, 20.0), (150.5, 31.75), (140.0, 170.3), (15.0, 190.0), (2.6, 100.5)];
-            for i in 0..fan.len() {
-                g.fill_triangle([(80.5, 100.25), fan[i], fan[(i + 1) % fan.len()]], 200 + i as u8, Protect::Respect);
-            }
-            g.overlay_fill(Rect::new(101, 90, 1, 1), 1);
-            let (f, got) = show(&mut p, &mut g);
-            assert!(f.image_cmds.iter().filter(|c| c.kind == ImageKind::Triangle).count() > 150, "most of the triangles reach the window");
-            reference.draw(&f);
-            assert_eq!(reference.check(&got, mode.overlay_width as usize, "triangles"), 0, "round {round}: no blend, so the picture is exact");
-            assert!(reference.protected.iter().any(|&b| b) && reference.protected.iter().any(|&b| !b));
-        }
-        assert_eq!(p.validation_messages(), 0);
-    }
-
-    /// The Off tier shows exactly what docs/a2410.md says: each image pixel in its palette colour, two
-    /// scan pixels wide, the overlay over it at the scan clock, palette entry 0 where nothing was drawn.
+    /// The Off tier shows the picture exactly: the clear colour, fills, a fill mixed over another by its
+    /// alpha, and an image stretched over a rectangle (each of its texels a block of pixels); a window of
+    /// another shape letterboxes it in black.
     #[test]
     fn the_off_tier_shows_the_frame_exactly() {
         if !gpu_tests_enabled() {
@@ -421,48 +240,37 @@ mod tests {
             return;
         }
         let _turn = turn();
-        let mut gsp = Gsp::new(Mode::VGA_WIDE);
-        test_palette(&mut gsp);
-        gsp.begin_frame();
-        for y in 0..400i32 {
-            gsp.fill_rect_color(Rect::new(0, y, 310, 1), (y % 256) as u8);
-        }
-        gsp.fill_rect_color(Rect::new(40, 40, 100, 50), 7);
-        gsp.overlay_fill(Rect::new(0, 0, 640, 12), 3);
-        let font = gsp.system_font();
-        gsp.overlay_text(&font, 4, 2, "GPU", 1);
-        gsp.overlay_fill(Rect::new(601, 470, 39, 10), 2);
-        let frame = gsp.take_frame();
-        let config = config(Tier::Off);
-        let mut presenter = Presenter::new_headless(&config, (640, 480)).unwrap();
+        let mut frame = field(VGA, [10, 20, 30]);
+        frame.under.push(Quad::fill([40.0, 40.0, 100.0, 50.0], [200, 100, 50, 255]));
+        frame.over.push(Quad::fill([300.0, 0.0, 20.0, 480.0], [0, 0, 255, 255]));
+        frame.over.push(Quad::fill([0.0, 200.0, 640.0, 10.0], [255, 255, 255, 128]));
+        let image = Image::new(2, 2, vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+        frame.over.push(Quad::image([600.0, 440.0, 40.0, 40.0], &image, [255; 4]));
+        let mut presenter = headless(VGA);
         presenter.present(&frame).unwrap();
         eprintln!("device: {}", presenter.device_name());
         let got = picture(&mut presenter);
         assert_eq!(got.len(), 640 * 480);
         let px = |x: usize, y: usize| got[y * 640 + x];
-        let expected = [
-            ((0, 0), [24, 24, 40]),         // the overlay bar (colour 3)
-            ((4, 2), [24, 24, 40]),         // a 0 bit of the 'G' leaves the bar
-            ((5, 2), [255, 255, 255]),      // a 1 bit of the 'G' (colour 1)
-            ((100, 100), entry(100)),       // image row 100
-            ((100, 60), entry(7)),          // image pixel (50, 60): the colour-7 rectangle
-            ((79, 60), entry(60)),          // image pixel (39, 60), left of it
-            ((80, 60), entry(7)),           // image pixel (40, 60): two scan pixels wide
-            ((619, 300), entry(44)),        // image pixel (309, 300), the last drawn column
-            ((620, 300), entry(0)),         // image pixel (310, 300), never drawn: entry 0
-            ((100, 450), entry(0)),         // below the last drawn row
-            ((600, 475), entry(0)),         // one scan pixel left of the overlay box
-            ((601, 475), [255, 200, 64]),   // the overlay box (colour 2) starts on an odd scan pixel
-            ((639, 479), [255, 200, 64]),
-        ];
-        for ((x, y), want) in expected {
-            assert_eq!(px(x, y), want, "scan pixel ({x}, {y}) on {}", presenter.device_name());
+        for ((x, y), want) in [
+            ((0, 0), [10, 20, 30]),
+            ((40, 40), [200, 100, 50]),
+            ((139, 89), [200, 100, 50]),
+            ((140, 89), [10, 20, 30]),
+            ((310, 100), [0, 0, 255]),
+            ((605, 445), [255, 0, 0]),
+            ((635, 445), [0, 255, 0]),
+            ((605, 475), [0, 0, 255]),
+            ((635, 475), [255, 255, 255]),
+        ] {
+            assert_eq!(px(x, y), want, "pixel ({x}, {y}) on {}", presenter.device_name());
         }
-        let mut reference = Reference::new();
-        reference.draw(&frame);
-        assert_eq!(reference.check(&got, 640, "the test frame"), 0);
+        // Half of white over the clear colour, and over the blue bar.
+        let near = |a: [u8; 3], b: [u8; 3]| (0..3).all(|k| a[k].abs_diff(b[k]) <= 1);
+        assert!(near(px(100, 205), [133, 138, 143]), "{:?}", px(100, 205));
+        assert!(near(px(310, 205), [128, 128, 255]), "{:?}", px(310, 205));
         assert_eq!(presenter.validation_messages(), 0, "validation layer complained");
-        let mut small = Presenter::new_headless(&config, (800, 500)).unwrap();
+        let mut small = Presenter::new_headless(&config(Tier::Off), (800, 500)).unwrap();
         small.present(&frame).unwrap();
         let rgba = small.read_back().unwrap();
         assert_eq!(rgba.len(), 800 * 500 * 4);
@@ -470,117 +278,58 @@ mod tests {
         assert_eq!(small.validation_messages(), 0);
     }
 
-    /// The 540-line family on the GPU: an odd scan width (645 image pixels, 1290 scan pixels) and a mode
-    /// switch that keeps the bitmap store while the frame takes the new size.
+    /// The picture takes the frame's size whenever it changes: an odd width, and a frame that brings a
+    /// new size draws the whole of the new picture.
     #[test]
-    fn the_540_line_modes_show_and_switch_live() {
+    fn the_picture_takes_each_frame_s_size() {
         if !gpu_tests_enabled() {
             eprintln!("skipped: SHARA_GPU_TESTS=0");
             return;
         }
         let _turn = turn();
-        let mut gsp = Gsp::new(Mode::wide540(360));
-        for i in 0..8u8 {
-            gsp.set_palet_entry(i, [i * 30, 255 - i * 30, 100]);
-        }
-        let colour = |i: u8| [i * 30, 255 - i * 30, 100];
-        let sprite = gsp.load_bitmap8(&[5; 16], 4, 4, 4);
-        gsp.fill_rect_color(Rect::new(0, 0, 1024, 1024), 1);
-        gsp.bitblt(sprite, 0, 0, 4, 4, 10, 10);
-        gsp.overlay_fill(Rect::new(716, 536, 4, 4), 2);
-        let mut p = headless(Mode::wide540(360));
-        let (_, got) = show(&mut p, &mut gsp);
-        let amber = [255, 200, 64];
-        assert_eq!((got[0], got[11 * 720 + 21], got[539 * 720 + 719], got[539 * 720 + 715]), (colour(1), colour(5), amber, colour(1)));
+        let image = Image::new(1, 1, vec![5, 6, 7, 255]);
+        let mut p = headless(TUBE);
+        let mut f = field(TUBE, [1, 2, 3]);
+        f.over.push(Quad::image([10.0, 10.0, 4.0, 4.0], &image, [255; 4]));
+        f.over.push(Quad::fill([716.0, 536.0, 4.0, 4.0], [255, 200, 64, 255]));
+        p.present(&f).unwrap();
+        let got = picture(&mut p);
+        assert_eq!((got[0], got[11 * 720 + 11], got[539 * 720 + 719], got[539 * 720 + 715]), ([1, 2, 3], [5, 6, 7], [255, 200, 64], [1, 2, 3]));
 
-        gsp.begin_frame();
-        gsp.set_mode(Mode::wide540(645));
-        gsp.bitblt(sprite, 0, 0, 4, 4, 600, 20);
-        gsp.overlay_fill(Rect::new(1286, 530, 4, 10), 2);
-        p.resize((1290, 540));
-        let (_, got) = show(&mut p, &mut gsp);
-        assert_eq!(got.len(), 1290 * 540);
-        assert_eq!(got[0], colour(0), "a frame is a whole picture: nothing of the last one is left");
-        assert_eq!(got[21 * 1290 + 1201], colour(5), "the store survived the switch: the sprite blits again");
-        assert_eq!((got[539 * 1290 + 1289], got[539 * 1290 + 1285]), (amber, colour(0)), "the last scan pixel of an odd-width row");
+        let wide = Picture { width: 1291, ..TUBE };
+        let mut f = field(wide, [9, 9, 9]);
+        f.over.push(Quad::image([600.0, 20.0, 4.0, 4.0], &image, [255; 4]));
+        f.over.push(Quad::fill([1287.0, 530.0, 4.0, 10.0], [255, 200, 64, 255]));
+        p.resize((1291, 540));
+        p.present(&f).unwrap();
+        let got = picture(&mut p);
+        assert_eq!(got.len(), 1291 * 540);
+        assert_eq!(got[0], [9, 9, 9], "a frame is a whole picture: nothing of the last one is left");
+        assert_eq!(got[21 * 1291 + 601], [5, 6, 7], "the image is still on the GPU");
+        assert_eq!((got[539 * 1291 + 1290], got[539 * 1291 + 1286]), ([255, 200, 64], [9, 9, 9]), "the last pixel of an odd-width row");
         assert_eq!(p.validation_messages(), 0, "validation layer complained");
     }
 
-    /// The operations as the card draws them, pixel by pixel against hand-written expectations (and so the
-    /// reference the fuzz tests trust): clip window and origin, transparency, source clipping, expansion
-    /// and text, zoom, blends with and without alpha maps, and the overlay over all of it.
+    /// Frames may show more images than are kept: those a frame does not show are let go, and every
+    /// frame still shows its own.
     #[test]
-    fn the_card_draws_as_tiga_says() {
+    fn images_are_kept_and_let_go() {
         if !gpu_tests_enabled() {
             eprintln!("skipped: SHARA_GPU_TESTS=0");
             return;
         }
         let _turn = turn();
-        let mode = Mode::VGA_WIDE;
-        let mut p = headless(mode);
-        let mut g = Gsp::new(mode);
-        test_palette(&mut g);
-        g.set_palet_entry(1, [255, 255, 255]);
-        g.set_palet_entry(2, [0, 0, 0]);
-        // Image pixel (x, y) of a picture, as its first scan pixel's colour.
-        let at = |v: &[[u8; 3]], x: usize, y: usize| v[y * 640 + 2 * x];
-        let mut reference = Reference::new();
-
-        // Fills: the clip window and the origin; a transparent fill of the key colour draws nothing.
-        g.env.clip = Rect::new(10, 10, 20, 20);
-        g.env.origin = (5, 5);
-        g.fill_rect_color(Rect::new(0, 0, 100, 100), 7);
-        g.env.clip = Rect::new(0, 0, 1024, 1024);
-        g.env.origin = (0, 0);
-        g.env.transparent = true;
-        g.fill_rect_color(Rect::new(12, 12, 4, 4), 0);
-        // A transparent sprite, clipped by its own bitmap: the key colour shows what is under it.
-        let sprite = g.load_bitmap8(&[0u8, 9, 9, 0, 9, 0, 0, 9], 4, 4, 2);
-        g.bitblt(sprite, -1, 0, 6, 2, 50, 50);
-        g.env.transparent = false;
-        g.bitblt(sprite, 0, 0, 4, 2, 60, 50);
-        // Expansion: 1 bits the foreground, 0 bits the background; text through the system font.
-        let bits = g.load_bitmap1(&[0b1010_0000u8], 1, 3, 1);
-        (g.env.fcolor, g.env.bcolor) = (5, 6);
-        g.expand_blit(bits, 0, 0, 3, 1, 70, 50);
-        let font = g.system_font();
-        g.env.bcolor = 0;
-        g.env.transparent = true;
-        g.text_out(&font, 80, 50, "I");
-        // Zoom: 2 x 1 onto 4 x 2, each source pixel twice across and twice down; transparency is off.
-        let pair = g.load_bitmap8(&[0u8, 9], 2, 2, 1);
-        g.zoom_rect(pair, Rect::new(0, 0, 2, 1), Rect::new(100, 50, 4, 2));
-        // Blends: white over black at 128; black over white at 64 through a map of 255 and 0.
-        g.env.transparent = false;
-        g.fill_rect_color(Rect::new(120, 50, 4, 1), 2);
-        g.fill_rect_color(Rect::new(130, 50, 2, 1), 1);
-        (g.env.ppop, g.env.alpha) = (Ppop::Blend, 128);
-        g.fill_rect_color(Rect::new(121, 50, 2, 1), 1);
-        let map = g.load_bitmap8(&[255u8, 0], 2, 2, 1);
-        g.env.alpha = 64;
-        g.fill_alpha(map, 0, 0, 2, 1, 130, 50, 2);
-        (g.env.ppop, g.env.alpha) = (Ppop::Replace, 255);
-        // The overlay: over the image, at scan pixels.
-        g.overlay_fill(Rect::new(41, 20, 1, 1), 2);
-        let (f, v) = show(&mut p, &mut g);
-        reference.draw(&f);
-        reference.check(&v, 640, "the operations");
-        assert_eq!((at(&v, 9, 15), at(&v, 10, 15), at(&v, 29, 29), at(&v, 30, 29), at(&v, 15, 9)), (entry(0), entry(7), entry(7), entry(0), entry(0)), "the fill is clipped to (10, 10)..(30, 30)");
-        assert_eq!(at(&v, 13, 13), entry(7), "the key colour draws nothing");
-        assert_eq!([at(&v, 50, 50), at(&v, 51, 50), at(&v, 52, 50), at(&v, 53, 50), at(&v, 54, 50)], [entry(0), entry(0), entry(9), entry(9), entry(0)], "source column -1 does not exist: the sprite lands at 51");
-        assert_eq!([at(&v, 51, 51), at(&v, 52, 51), at(&v, 54, 51)], [entry(9), entry(0), entry(9)]);
-        assert_eq!([at(&v, 60, 50), at(&v, 61, 50)], [entry(0), entry(9)], "opaque: entry 0 is drawn (and is the clear colour)");
-        assert_eq!([at(&v, 70, 50), at(&v, 71, 50), at(&v, 72, 50), at(&v, 73, 50)], [entry(5), entry(6), entry(5), entry(0)]);
-        let glyph_row: Vec<bool> = (0..8).map(|k| at(&v, 80 + k, 53) == entry(5)).collect();
-        assert!(glyph_row.iter().any(|&b| b) && !glyph_row.iter().all(|&b| b), "the I has a stem");
-        assert_eq!([at(&v, 100, 50), at(&v, 101, 50), at(&v, 102, 50), at(&v, 103, 51), at(&v, 104, 50)], [entry(0), entry(0), entry(9), entry(9), entry(0)]);
-        let near = |got: [u8; 3], want: u8| got.iter().all(|&c| c.abs_diff(want) <= 1);
-        assert_eq!((at(&v, 120, 50), at(&v, 123, 50)), ([0, 0, 0], [0, 0, 0]));
-        assert!(near(at(&v, 121, 50), 128) && near(at(&v, 122, 50), 128), "white at 128 over black: {:?}", at(&v, 121, 50));
-        assert!(near(at(&v, 130, 50), 191), "black at 64 over white: {:?}", at(&v, 130, 50));
-        assert_eq!(at(&v, 131, 50), [255, 255, 255], "the map's 0 leaves the pixel alone");
-        assert_eq!((v[20 * 640 + 40], v[20 * 640 + 41], v[20 * 640 + 42]), (entry(7), [255, 200, 64], entry(7)), "one scan pixel of overlay: half an image pixel");
-        assert_eq!(p.validation_messages(), 0, "validation layer complained");
+        let mut p = headless(VGA);
+        for k in 0..90u8 {
+            let image = Image::new(1, 1, vec![k, 255 - k, 7, 255]);
+            let mut f = field(VGA, [0, 0, 0]);
+            f.over.push(Quad::image([0.0, 0.0, 8.0, 8.0], &image, [255; 4]));
+            p.present(&f).unwrap();
+            if k % 30 == 29 {
+                assert_eq!(picture(&mut p)[4 * 640 + 4], [k, 255 - k, 7], "frame {k}");
+            }
+        }
+        assert_eq!(p.validation_messages(), 0);
     }
 
     #[test]
@@ -590,14 +339,7 @@ mod tests {
             return;
         }
         let _turn = turn();
-        let mut gsp = Gsp::new(Mode::VGA_WIDE);
-        gsp.set_palet_entry(1, [255, 255, 255]);
-        gsp.begin_frame();
-        gsp.fill_rect_color(Rect::new(0, 0, 320, 480), 1);
-        let first = gsp.take_frame();
-        gsp.begin_frame();
-        gsp.fill_rect_color(Rect::new(0, 0, 320, 480), 1);
-        let second = gsp.take_frame();
+        let (first, second) = (field(VGA, [255; 3]), field(VGA, [255; 3]));
         let config = config(Tier::Crt);
         let mut presenter = Presenter::new_headless(&config, (1280, 960)).unwrap();
         presenter.present(&first).unwrap();
@@ -633,15 +375,8 @@ mod tests {
             return;
         }
         let _turn = turn();
-        let mut gsp = Gsp::new(Mode::HAVOC);
-        gsp.set_palet_entry(1, [255, 255, 255]);
-        let (w, h) = (Mode::HAVOC.overlay_width as u32, Mode::HAVOC.height as u32);
-        let mut white = || {
-            gsp.begin_frame();
-            gsp.fill_rect_color(Rect::new(0, 0, w, h), 1);
-            gsp.take_frame()
-        };
-        let (first, second) = (white(), white());
+        let small = Picture { width: 384, height: 272, refresh_mhz: 50_000 };
+        let (first, second) = (field(small, [255; 3]), field(small, [255; 3]));
         for lean in [Lean::default(), Lean::ALL] {
             let config = CrtConfig { monitor: Monitor::havoc(), monitor_rt: MonitorRt::havoc(), lean, ..config(Tier::Monitor) };
             let mut presenter = Presenter::new_headless(&config, (1280, 720)).unwrap();
@@ -700,16 +435,11 @@ mod tests {
             return;
         }
         let _turn = turn();
-        let mode = Mode::fit(4, 3);
-        let mut gsp = Gsp::new(mode);
-        gsp.set_palet_entry(1, [56, 56, 56]);
-        gsp.begin_frame();
-        gsp.fill_rect_color(Rect::new(0, 0, mode.width as u32, mode.height as u32), 1);
         // The mask (on by itself at this scale) is left out: the strip is too narrow to average it.
         let mut config = config(Tier::Crt);
         config.monitor.mask_strength = Some(0.0);
         let mut presenter = Presenter::new_headless(&config, (1440, 1080)).unwrap();
-        presenter.present(&gsp.take_frame()).unwrap();
+        presenter.present(&field(TUBE, [56; 3])).unwrap();
         // The mean light of a strip down the middle of the picture, in linear units.
         let mut light = |w: usize, h: usize| -> f64 {
             let shot = presenter.capture((w as u32, h as u32)).unwrap();
@@ -723,6 +453,17 @@ mod tests {
         assert_eq!(presenter.validation_messages(), 0);
     }
 
+    /// Bars of 32 colours over a grey field (the CRT tests' test card).
+    fn bars(p: Picture, grey: u8) -> Frame {
+        let mut f = field(p, [grey; 3]);
+        let w = p.width as f32 / 45.0;
+        for i in 0..32u32 {
+            let v = (i * 8 + 2) as u8;
+            f.over.push(Quad::fill([i as f32 * w, 60.0, w, 200.0], [v, 255 - v, v.wrapping_mul(7), 255]));
+        }
+        f
+    }
+
     /// The two routes to the window. A flat tube without a mask has its colours and the output's curve
     /// worked out in the beam pass and stretched over the picture; with the mask on, the composite pass
     /// works them out for every window pixel, the mask first. A mask too faint to see takes the second
@@ -734,18 +475,9 @@ mod tests {
             return;
         }
         let _turn = turn();
-        let mode = Mode::fit(4, 3);
         let (w, h) = (2880usize, 2160usize);
-        let mut gsp = Gsp::new(mode);
-        test_palette(&mut gsp);
         // A grey dark enough that its lit dots stay under the shoulder.
-        gsp.set_palet_entry(1, [80, 80, 80]);
-        gsp.begin_frame();
-        gsp.fill_rect_color(Rect::new(0, 0, mode.width as u32, mode.height as u32), 1);
-        for i in 0..32u32 {
-            gsp.fill_rect_color(Rect::new((i * 8) as i32, 60, 8, 200), (i * 8 + 2) as u8);
-        }
-        let frame = gsp.take_frame();
+        let frame = bars(TUBE, 80);
         let shot = |strength: f32| -> Vec<u8> {
             let mut config = config(Tier::Crt);
             config.monitor.mask_strength = Some(strength);
@@ -792,15 +524,7 @@ mod tests {
             return;
         }
         let _turn = turn();
-        let mode = Mode::fit(4, 3);
         let (w, h) = (1440usize, 1080usize);
-        let field = |level: u8| {
-            let mut gsp = Gsp::new(mode);
-            gsp.set_palet_entry(1, [level; 3]);
-            gsp.begin_frame();
-            gsp.fill_rect_color(Rect::new(0, 0, mode.width as u32, mode.height as u32), 1);
-            gsp.take_frame()
-        };
         // A D65 tube without the mask: its grey is neutral in both outputs, and a strip averages evenly.
         let mut sdr_config = config(Tier::Crt);
         sdr_config.monitor.white_d65 = true;
@@ -812,7 +536,7 @@ mod tests {
         let sdr = |level: u8| -> f64 {
             let mut p = Presenter::new_headless(&sdr_config, (w as u32, h as u32)).unwrap();
             assert!(!p.hdr());
-            p.present(&field(level)).unwrap();
+            p.present(&field(TUBE, [level; 3])).unwrap();
             let shot = p.read_back().unwrap();
             let linear = |v: u8| if v <= 10 { v as f64 / 255.0 / 12.92 } else { ((v as f64 / 255.0 + 0.055) / 1.055).powf(2.4) };
             assert_eq!(p.validation_messages(), 0);
@@ -821,7 +545,7 @@ mod tests {
         let hdr = |level: u8| -> (f64, f64) {
             let mut p = Presenter::new_headless(&hdr_config, (w as u32, h as u32)).unwrap();
             assert!(p.hdr());
-            p.present(&field(level)).unwrap();
+            p.present(&field(TUBE, [level; 3])).unwrap();
             let shot = p.read_back_hdr10().unwrap();
             assert!(p.read_back().is_err(), "the ten-bit target is not RGBA8");
             assert_eq!(p.validation_messages(), 0);
@@ -836,15 +560,11 @@ mod tests {
         assert!(white_hdr / 200.0 > white_sdr * 1.02, "sRGB presses the crests into its shoulder ({white_sdr:.4} of white), HDR10 keeps them ({:.4})", white_hdr / 200.0);
 
         // The Off tier: the frame's sRGB colours at paper white, in BT.2020 on the PQ curve.
-        let mut gsp = Gsp::new(mode);
-        gsp.set_palet_entry(1, [255, 255, 255]);
-        gsp.set_palet_entry(2, [255, 0, 0]);
-        gsp.begin_frame();
-        gsp.fill_rect_color(Rect::new(0, 0, mode.width as u32, mode.height as u32), 1);
-        gsp.fill_rect_color(Rect::new(0, 0, mode.width as u32 / 2, mode.height as u32), 2);
-        let size = (mode.overlay_width as u32, mode.height as u32);
+        let mut f = field(TUBE, [255; 3]);
+        f.over.push(Quad::fill([0.0, 0.0, TUBE.width as f32 / 2.0, TUBE.height as f32], [255, 0, 0, 255]));
+        let size = (TUBE.width, TUBE.height);
         let mut p = Presenter::new_headless(&CrtConfig { tier: Tier::Off, ..hdr_config.clone() }, size).unwrap();
-        p.present(&gsp.take_frame()).unwrap();
+        p.present(&f).unwrap();
         let shot = p.read_back_hdr10().unwrap();
         let (red, white) = (shot[0], shot[size.0 as usize - 1]);
         let near = |got: u16, nits: f64| (got as f64 - pq_code(nits)).abs() <= 1.0;
@@ -860,14 +580,7 @@ mod tests {
     #[ignore = "a measurement for docs/validation.md"]
     fn what_hdr10_costs_the_composite_pass() {
         let _turn = turn();
-        let mode = Mode::fit(4, 3);
-        let mut gsp = Gsp::new(mode);
-        test_palette(&mut gsp);
-        gsp.begin_frame();
-        for i in 0..64u32 {
-            gsp.fill_rect_color(Rect::new((i * mode.width as u32 / 64) as i32, 0, mode.width as u32 / 64 + 1, mode.height as u32), (i * 4 + 1) as u8);
-        }
-        let frame = gsp.take_frame();
+        let frame = bars(TUBE, 128);
         for hdr in [HdrMode::Off, HdrMode::On] {
             let config = CrtConfig { validation: false, sync_validation: false, hdr, ..config(Tier::Crt) };
             let mut p = Presenter::new_headless(&config, (1080, 810)).unwrap();
@@ -885,138 +598,110 @@ mod tests {
         }
     }
 
-    /// Hashes of the picture after frames 29, 59, 89 and 119 of the fuzz stream without blends: every
-    /// device must agree, bit for bit.
-    const FUZZ_PINS: [(u32, u64); 4] = [(29, 0xb194_4b45_9c19_ede2), (59, 0x138d_4f60_7976_9bf9), (89, 0x8cdc_2a8a_1a56_844d), (119, 0x019d_482f_dd1c_b8e0)];
-
-    /// Runs the fuzz stream: 120 frames of 60 random operations each, bitmaps loaded along the way,
-    /// repeats in between, every picture compared with the reference. Returns (frame, hash) at the pins'
-    /// frames and the number of pixels that were not exact.
-    fn fuzz(seed: u32, blends: bool) -> (Vec<(u32, u64)>, usize) {
-        let mode = Mode::VGA_WIDE;
-        let mut presenter = headless(mode);
-        let mut gsp = Gsp::new(mode);
-        let mut rng = Rng(seed);
-        for i in 0..=255u8 {
-            gsp.set_palet_entry(i, [rng.next_u32() as u8, rng.next_u32() as u8, rng.next_u32() as u8]);
-        }
-        let (mut bm8, mut bm1, mut soft) = (Vec::new(), Vec::new(), Vec::new());
-        load_random(&mut gsp, &mut rng, &mut bm8, &mut bm1, &mut soft);
-        let mut reference = Reference::new();
-        let (mut hashes, mut inexact) = (Vec::new(), 0);
-        for frame in 0..120u32 {
-            gsp.begin_frame();
-            if frame % 10 == 5 {
-                load_random(&mut gsp, &mut rng, &mut bm8, &mut bm1, &mut soft);
-            }
-            scribble(&mut gsp, &mut rng, &bm8, &bm1, &soft, 60, blends);
-            let (f, got) = show(&mut presenter, &mut gsp);
-            if frame % 7 == 3 {
-                presenter.present_repeat().unwrap();
-                assert!(picture(&mut presenter) == got, "a repeat shows the same picture");
-            }
-            reference.draw(&f);
-            inexact += reference.check(&got, 640, &format!("frame {frame} on {}", presenter.device_name()));
-            if FUZZ_PINS.iter().any(|p| p.0 == frame) {
-                hashes.push((frame, fnv1a(&got.concat())));
-            }
-        }
-        assert_eq!(presenter.validation_messages(), 0, "validation layer complained");
-        (hashes, inexact)
+    /// A world triangle's corners, its front toward the eye at the origin, in `rgb`, with `flags`.
+    fn face(out: &mut Vec<WorldVertex>, a: [f32; 3], b: [f32; 3], c: [f32; 3], rgb: [u8; 3], flags: u32) {
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let n = [n[0] / l, n[1] / l, n[2] / l];
+        let info = WorldVertex::info(flags, 0);
+        out.extend([a, b, c].map(|pos| WorldVertex { pos, normal: n, rgba: [rgb[0], rgb[1], rgb[2], 255], info }));
     }
 
-    /// Random command streams over every operation and drawing environment without blends: the pictures
-    /// are the reference's exactly, and their hashes the pinned ones on every device.
+    /// A box's twelve faces (outward), split into the ones the eye sees and the ones it does not.
+    fn cuboid(drawn: &mut Vec<WorldVertex>, cast: &mut Vec<WorldVertex>, lo: [f32; 3], hi: [f32; 3], rgb: [u8; 3]) {
+        let p = |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
+        // Each side anticlockwise seen from outside.
+        for [a, b, c, d] in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+            for (x, y, z) in [(a, b, c), (a, c, d)] {
+                let (pa, pb, pc) = (p(x), p(y), p(z));
+                let n = {
+                    let (u, v) = ([pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]], [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]]);
+                    [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+                };
+                let toward_eye = n[0] * pa[0] + n[1] * pa[1] + n[2] * pa[2] < 0.0;
+                if toward_eye {
+                    face(drawn, pa, pb, pc, rgb, 0);
+                } else {
+                    face(cast, pa, pb, pc, rgb, WorldVertex::CAST_ONLY);
+                }
+            }
+        }
+    }
+
+    /// The 3D world draws with depth and shadows: a block floating over the ground shadows the ground
+    /// under it (its own colour at the shade), the ground beside it keeps its colour, the block hides
+    /// what is behind it, and the world lies between the quads under it and those over it.
     #[test]
-    fn every_command_stream_draws_the_pinned_pictures() {
+    fn the_world_draws_with_depth_and_casts_shadows() {
         if !gpu_tests_enabled() {
             eprintln!("skipped: SHARA_GPU_TESTS=0");
             return;
         }
         let _turn = turn();
-        let (hashes, inexact) = fuzz(0x5eed_a241, false);
-        assert_eq!(inexact, 0);
-        for (frame, hash) in &hashes {
-            eprintln!("({frame}, 0x{hash:016x}),");
+        let size = Picture { width: 640, height: 360, refresh_mhz: 60_000 };
+        let mut p = headless(size);
+        let view = WorldView { scale: [272.0, 239.4], centre: [320.0, 180.0], near: 8.0 };
+        let project = |q: [f32; 3]| ((320.0 + q[0] * 272.0 / q[2]) as usize, (180.0 - q[1] * 239.4 / q[2]) as usize);
+        let (ground, block) = ([10, 245, 70], [20, 235, 140]);
+        for round in 0..3 {
+            let mut f = field(size, [3, 252, 21]);
+            // Under the world: a strip the world's ground hides.
+            f.under.push(Quad::fill([0.0, 300.0, 640.0, 10.0], [255, 0, 0, 255]));
+            let mut world = World::new(view);
+            world.sun = [0.0, 1.0, 0.0];
+            world.shade = 0.5;
+            world.shadow_far = 3000.0;
+            let (mut drawn, mut cast) = (Vec::new(), Vec::new());
+            // The ground, seen from above, and a block over it.
+            face(&mut drawn, [-600.0, -100.0, 120.0], [-600.0, -100.0, 900.0], [600.0, -100.0, 900.0], ground, 0);
+            face(&mut drawn, [-600.0, -100.0, 120.0], [600.0, -100.0, 900.0], [600.0, -100.0, 120.0], ground, 0);
+            cuboid(&mut drawn, &mut cast, [-40.0, -50.0, 260.0], [40.0, -30.0, 340.0], block);
+            world.drawn = (drawn.len() / 3) as u32;
+            world.cast = (cast.len() / 3) as u32;
+            world.vertices = drawn;
+            world.vertices.extend(cast);
+            f.world = Some(world);
+            // Over the world: a strip.
+            f.over.push(Quad::fill([0.0, 0.0, 640.0, 10.0], [30, 225, 210, 255]));
+            p.present(&f).unwrap();
+            let got = picture(&mut p);
+            let at = |q: [f32; 3]| {
+                let (x, y) = project(q);
+                got[y * 640 + x]
+            };
+            let half = |c: [u8; 3]| c.map(|v| (v as f32 * 0.5) as u8);
+            let near = |a: [u8; 3], b: [u8; 3]| (0..3).all(|k| a[k].abs_diff(b[k]) <= 1);
+            assert_eq!(at([300.0, -100.0, 300.0]), ground, "round {round}: the ground beside the block is lit");
+            assert!(near(at([0.0, -100.0, 300.0]), half(ground)), "round {round}: under the block {:?}", at([0.0, -100.0, 300.0]));
+            assert_eq!(at([0.0, -30.0, 300.0]), block, "the block's lit top");
+            assert_eq!(got[305 * 640 + 320], ground, "the world hides the quads under it");
+            assert_eq!(got[5 * 640 + 320], [30, 225, 210], "the quad over the world");
+            assert_eq!(got[30 * 640 + 320], [3, 252, 21], "the clear colour where nothing is drawn");
         }
-        assert_eq!(hashes, FUZZ_PINS, "the fuzz pictures changed");
-    }
-
-    /// The same with blends among the operations: every pixel within one step per blend of the reference.
-    #[test]
-    fn every_stream_with_blends_stays_within_a_step_of_the_reference() {
-        if !gpu_tests_enabled() {
-            eprintln!("skipped: SHARA_GPU_TESTS=0");
-            return;
-        }
-        let _turn = turn();
-        let (_, inexact) = fuzz(0xb1e4_d022, true);
-        eprintln!("{inexact} pixel(s) a step from the reference");
-    }
-
-    /// Frames apply once and in order; a new card on a used presenter starts over.
-    #[test]
-    fn frames_apply_once_in_order_and_a_new_card_starts_over() {
-        if !gpu_tests_enabled() {
-            eprintln!("skipped: SHARA_GPU_TESTS=0");
-            return;
-        }
-        let _turn = turn();
-        let mut presenter = headless(Mode::VGA_WIDE);
-        assert!(matches!(presenter.present_repeat(), Err(CrtError::Headless(_))), "nothing to repeat yet");
-        let mut gsp = Gsp::new(Mode::VGA_WIDE);
-        test_palette(&mut gsp);
-        gsp.fill_rect_color(Rect::new(0, 0, 4, 1), 5);
-        let a = gsp.take_frame();
-        presenter.present(&a).unwrap();
-        presenter.present(&a).unwrap();
-        presenter.present_repeat().unwrap();
-        assert_eq!(picture(&mut presenter)[..2], [entry(5), entry(5)]);
-        gsp.fill_rect_color(Rect::new(1, 0, 4, 1), 6);
-        let b = gsp.take_frame();
-        presenter.present(&b).unwrap();
-        presenter.present(&b).unwrap();
-        presenter.present_repeat().unwrap();
-        assert_eq!(picture(&mut presenter)[..4], [entry(0), entry(0), entry(6), entry(6)], "the last frame's fill is gone");
-        gsp.fill_rect_color(Rect::new(0, 0, 4, 1), 5);
-        let _skipped = gsp.take_frame();
-        gsp.fill_rect_color(Rect::new(0, 0, 4, 1), 5);
-        let c = gsp.take_frame();
-        assert!(matches!(presenter.present(&c), Err(CrtError::Card(_))), "a skipped frame is refused");
-        let mut fresh = Gsp::new(Mode::VGA_WIDE);
-        fresh.fill_rect_color(Rect::new(1, 0, 1, 1), 1);
-        presenter.present(&fresh.take_frame()).unwrap();
-        assert_eq!(picture(&mut presenter)[..4], [[0, 0, 0], [0, 0, 0], [255, 255, 255], [255, 255, 255]], "a new card's first frame applies, in its own palette");
-        fresh.fill_rect_color(Rect::new(2, 0, 1, 1), 1);
-        presenter.present(&fresh.take_frame()).unwrap();
-        assert_eq!(picture(&mut presenter)[2..6], [[0, 0, 0], [0, 0, 0], [255, 255, 255], [255, 255, 255]], "the new card's frames follow on");
-        gsp.fill_rect_color(Rect::new(0, 0, 4, 1), 5);
-        assert!(matches!(presenter.present(&gsp.take_frame()), Err(CrtError::Card(_))), "the old card's frames no longer follow");
-        assert_eq!(presenter.validation_messages(), 0);
+        assert_eq!(p.validation_messages(), 0);
     }
 
     #[test]
-    fn a_failed_present_leaves_the_card_ready_to_retry() {
+    fn a_failed_present_leaves_the_picture_ready_to_retry() {
         if !gpu_tests_enabled() {
             eprintln!("skipped: SHARA_GPU_TESTS=0");
             return;
         }
         let _turn = turn();
         let run = |fail: bool| {
-            let mut presenter = headless(Mode::VGA_WIDE);
-            let mut gsp = Gsp::new(Mode::VGA_WIDE);
-            let mut sprites = Vec::new();
+            let mut presenter = headless(VGA);
+            let mut images = Vec::new();
             for k in 0..3u8 {
-                // Each frame loads a bitmap and draws all of them: a frame lost or applied twice shows.
-                sprites.push(gsp.load_bitmap8(&[1; 4], 2, 2, 2));
-                gsp.set_palet_entry(1, [40 * (k + 1), 0, 0]);
-                for (i, s) in sprites.iter().enumerate() {
-                    gsp.bitblt(*s, 0, 0, 2, 2, 4 * i as i32, 0);
+                // Each frame brings an image and shows all of them.
+                images.push(Image::new(1, 1, vec![40 * (k + 1), 0, 0, 255]));
+                let mut f = field(VGA, [0, 0, 0]);
+                for (i, image) in images.iter().enumerate() {
+                    f.over.push(Quad::image([8.0 * i as f32, 0.0, 2.0, 2.0], image, [255; 4]));
                 }
-                let f = gsp.take_frame();
                 if fail && k == 1 {
                     presenter.gpu.fail_next_write = true;
-                    assert!(matches!(presenter.present(&f), Err(CrtError::Card(_))));
+                    assert!(matches!(presenter.present(&f), Err(CrtError::Frame(_))));
                 }
                 // A failed write that left the fence reset would hang here.
                 presenter.present(&f).unwrap();
@@ -1025,59 +710,8 @@ mod tests {
         };
         let (clean, _) = run(false);
         let (retried, messages) = run(true);
-        assert_eq!((clean[0], clean[8], clean[16], clean[24]), ([120, 0, 0], [120, 0, 0], [120, 0, 0], [0, 0, 0]));
-        assert!(retried == clean, "the retried frame applied exactly once");
+        assert_eq!((clean[0], clean[8], clean[16], clean[24]), ([40, 0, 0], [80, 0, 0], [120, 0, 0], [0, 0, 0]));
+        assert!(retried == clean, "the retried frame shows the same picture");
         assert_eq!(messages, 0);
-    }
-
-    #[test]
-    fn an_overlay_expansion_reads_far_into_a_wide_bitmap() {
-        if !gpu_tests_enabled() {
-            eprintln!("skipped: SHARA_GPU_TESTS=0");
-            return;
-        }
-        let _turn = turn();
-        let mut presenter = headless(Mode::VGA_WIDE);
-        let mut gsp = Gsp::new(Mode::VGA_WIDE);
-        // One row of 80 000 bits: x = 70 003, 70 005, 70 006 and 70 008 set.
-        let mut row = vec![0u8; 10_000];
-        (row[8750], row[8751]) = (0b0001_0110, 0b1000_0000);
-        let bm = gsp.load_bitmap1(&row, 10_000, 80_000, 1);
-        gsp.overlay_expand(bm, 70_003, 0, 9, 1, 10, 20, 1);
-        let (_, got) = show(&mut presenter, &mut gsp);
-        let lit: Vec<bool> = got[20 * 640 + 10..20 * 640 + 19].iter().map(|&c| c == [255, 255, 255]).collect();
-        assert_eq!(lit, [true, false, true, true, false, true, false, false, false]);
-        assert_eq!(presenter.validation_messages(), 0);
-    }
-
-    /// The bitmap store grows by whole layers and keeps what it held: a bitmap past the first 16 MiB is
-    /// read from the second layer, one loaded before the growth still draws.
-    #[test]
-    fn the_store_grows_across_layers_and_keeps_its_bitmaps() {
-        if !gpu_tests_enabled() {
-            eprintln!("skipped: SHARA_GPU_TESTS=0");
-            return;
-        }
-        let _turn = turn();
-        let mut presenter = headless(Mode::VGA_WIDE);
-        let mut gsp = Gsp::new(Mode::VGA_WIDE);
-        test_palette(&mut gsp);
-        let early = gsp.load_bitmap8(&[3; 4], 2, 2, 2);
-        gsp.bitblt(early, 0, 0, 2, 2, 0, 0);
-        let (_, got) = show(&mut presenter, &mut gsp);
-        assert_eq!(got[0], entry(3));
-        // 4100 rows of 4096 bytes: the last rows lie in the second layer, and the rows straddle the
-        // store's own (the bitmap starts a few bytes into a row).
-        let (pitch, rows) = (4096u32, 4100u32);
-        let mut big = vec![0u8; (pitch * rows) as usize];
-        big[(pitch * (rows - 1)) as usize + 4095] = 9;
-        big[(pitch * (rows - 2)) as usize] = 8;
-        let big = gsp.load_bitmap8(&big, pitch, pitch, rows);
-        gsp.bitblt(early, 0, 0, 2, 2, 0, 0);
-        gsp.bitblt(big, 4095, rows as i32 - 1, 1, 1, 10, 0);
-        gsp.bitblt(big, 0, rows as i32 - 2, 1, 1, 11, 0);
-        let (_, got) = show(&mut presenter, &mut gsp);
-        assert_eq!((got[0], got[20], got[22], got[24]), (entry(3), entry(9), entry(8), entry(0)));
-        assert_eq!(presenter.validation_messages(), 0);
     }
 }

@@ -1,30 +1,35 @@
-//! A game frame as the card's commands. The game projects, clips and sorts its triangles on the CPU as
-//! it always did; here they are handed to the card instead of the band rasteriser, with everything the
-//! C64 put on top: the bitmap-painted captions (`havoc::hud`), the cockpit readouts that were sprites
-//! (`havoc::hud_sprites`), the reticle, and the bomb's shake. The CPU writes no pixel.
+//! A game frame for the presenter (`shara_crt::Frame`): the 3D world the game emits (`world::WorldSink`)
+//! and, as 2D quads, everything the C64 put on top: the bitmap-painted captions (`havoc::hud`), the
+//! cockpit readouts that were sprites (`havoc::hud_sprites`), the reticle, the space dust, the hit
+//! vignette and the bomb's shake.
 //!
-//! The picture is 360 lines of square pixels, as wide as the window is in proportion
-//! (`Mode::fit360`: 480 across at 4:3, 640 at 16:9), and fills the tube: there is no border. The world
-//! keeps the C64 picture's view from top to bottom, and a wider picture shows more of it to the sides.
-//! The captions keep their 160 x 200 layout, each of its pixels three across and two down, in the
-//! middle of the picture; the cockpit readouts sit in the picture's corners. What the C64's border
-//! flashed (a hit, a bomb) is a vignette blended over the world, which also glows while the shield is
-//! low. Every model is drawn in full at any distance (`havoc::detail`).
+//! The picture is 360 lines of square pixels, as wide as the window is in proportion (`picture_for`:
+//! 480 across at 4:3, 640 at 16:9), and fills the tube: there is no border. The world keeps the C64
+//! picture's view from top to bottom, and a wider picture shows more of it to the sides. The captions
+//! keep their 160 x 200 layout, each of its pixels three across and two down, in the middle of the
+//! picture; the cockpit readouts sit in the picture's corners. What the C64's border flashed (a hit, a
+//! bomb) is a vignette mixed over the world, which also glows while the shield is low. Every model is
+//! drawn in full at any distance (`havoc::detail`).
+use std::sync::Arc;
+
 use havoc::assets::{AssetBank, Segment};
 use havoc::game::{Game, Mode as GameMode};
 use havoc::hud_sprites::{self, DisplayState};
 use havoc::projection::{self, Viewport};
-use havoc::render::{Canvas, Coverage, PALETTE_RGB, Renderer};
-use havoc::shadow::ShadowFrame;
+use havoc::render::{Canvas, PALETTE_RGB};
 use havoc::space_dust::{self, SpaceDustFrame};
-use shara_gsp::{Bitmap8, Frame, Gsp, Mode, Ppop, Protect, Rect};
+use shara_crt::{Frame, Image, Picture, Quad};
+
+use crate::world::WorldSink;
 
 const SPLASH: &[u8; 10_001] = include_bytes!("../../../assets/splash/havoc_splash.bin");
 /// The C64's picture, which the captions are laid out in and the splash screen is.
 const C64_WIDTH: u32 = havoc::render::WIDTH as u32;
 const C64_HEIGHT: u32 = havoc::render::HEIGHT as u32;
-/// The picture's lines.
-const LINES: u32 = shara_gsp::mode::WIDE360_LINES as u32;
+/// The picture's lines, its widths (4:3 to 12:5, in steps) and its rate.
+const LINES: u32 = 360;
+const WIDTHS: (u32, u32, u32) = (480, 864, 8);
+const REFRESH_MHZ: u32 = 60_000;
 /// The pixels a unit of x/z and of y/z cover. Down the picture it is the C64's 133 of its 200 rows, on
 /// 360. Across it is the C64's 80 wide pixels as its monitor showed them (each 1.89 lines wide: 384 scan
 /// pixels across a 4:3 picture of 272 lines), so shapes keep their proportions.
@@ -49,8 +54,6 @@ const READOUT_BOTTOM: i32 = 175;
 /// The C64's shared sprite colours: the gauges' grey and the text's white.
 const SPRITE_GREY: u8 = 12;
 const SPRITE_WHITE: u8 = 1;
-/// The palette entry the vignette is filled with (the game's colours are the first sixteen).
-const VIGNETTE_ENTRY: u8 = 16;
 /// The vignette at its strongest (a hit, a bomb), and how fast it fades once the flash is over.
 const FLASH_ALPHA: f32 = 230.0;
 const FLASH_FADE_MS: f32 = 140.0;
@@ -59,6 +62,8 @@ const FLASH_FADE_MS: f32 = 140.0;
 const LOW_SHIELD: u8 = 25;
 const LOW_ALPHA: (f32, f32) = (50.0, 110.0);
 const RED: u8 = 2;
+/// The reticle: the C64's white, two pixels square.
+const RETICLE: u8 = 1;
 
 /// What the platform adds to a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,18 +83,35 @@ pub struct Options {
 /// What a frame held (telemetry).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Drawn {
+    /// Faces drawn.
     pub triangles: u16,
-    pub dropped: u16,
+    /// Faces that only cast shadows (they face away from the camera).
+    pub cast: u16,
+}
+
+/// A palette entry as the picture's colour, opaque.
+fn colour(index: u8) -> [u8; 4] {
+    let [r, g, b] = PALETTE_RGB[(index & 15) as usize];
+    [r, g, b, 255]
+}
+
+/// The picture for a window `pixel_w` x `pixel_h`: 360 lines, as wide as the window's shape (rounded to a
+/// step, 4:3 to 12:5).
+pub fn picture_for(pixel_w: u32, pixel_h: u32) -> Picture {
+    let (lo, hi, step) = WIDTHS;
+    let h = pixel_h.max(1) as u64;
+    let w = (LINES as u64 * pixel_w as u64 * 2 + h * step as u64) / (2 * h * step as u64) * step as u64;
+    Picture { width: (w as u32).clamp(lo, hi), height: LINES, refresh_mhz: REFRESH_MHZ }
 }
 
 pub struct Painter {
-    gsp: Gsp,
-    renderer: Box<Renderer>,
-    shadows: Box<ShadowFrame>,
+    picture: Picture,
+    /// The 3D world's faces, collected anew each frame.
+    world: WorldSink,
     dust: SpaceDustFrame,
-    splash: Bitmap8,
-    /// The vignette's alpha map for each picture width used so far (the card's store keeps them).
-    vignettes: Vec<(u32, Bitmap8)>,
+    splash: Arc<Image>,
+    /// The vignette's alpha map for each picture width used so far.
+    vignettes: Vec<(u32, Arc<Image>)>,
     /// The flash: its colour, its level (1 while the C64's border would be lit, fading after) and the
     /// clock it was last advanced at.
     flash: (u8, f32, u32),
@@ -180,51 +202,36 @@ impl Captions {
 impl Painter {
     /// A painter for a window `pixel_w` x `pixel_h`.
     pub fn new(pixel_w: u32, pixel_h: u32) -> Painter {
-        let mut gsp = Gsp::new(Mode::fit360(pixel_w, pixel_h));
-        gsp.set_palet(0, &PALETTE_RGB);
-        // The overlay plane draws the reticle, in the C64's white.
-        gsp.set_overlay_lut([PALETTE_RGB[1], PALETTE_RGB[7], PALETTE_RGB[11]]);
-        let splash = gsp.load_bitmap8(&splash_pixels(SPLASH), C64_WIDTH, C64_WIDTH, C64_HEIGHT);
-        Painter { gsp, renderer: Box::new(Renderer::new()), shadows: Box::new(ShadowFrame::new()), dust: SpaceDustFrame::EMPTY, splash, vignettes: Vec::new(), flash: (0, 0.0, 0) }
+        let rgba: Vec<u8> = splash_pixels(SPLASH).iter().flat_map(|&p| colour(p)).collect();
+        let splash = Image::new(C64_WIDTH, C64_HEIGHT, rgba);
+        Painter { picture: picture_for(pixel_w, pixel_h), world: WorldSink::new(), dust: SpaceDustFrame::EMPTY, splash, vignettes: Vec::new(), flash: (0, 0.0, 0) }
     }
 
     /// The window's new size: the picture takes its shape with the next frame.
-    pub fn set_window(&mut self, pixel_w: u32, pixel_h: u32) {
-        let mode = Mode::fit360(pixel_w, pixel_h);
-        if mode != *self.gsp.mode() {
-            self.gsp.set_mode(mode);
-        }
-    }
+    pub fn set_window(&mut self, pixel_w: u32, pixel_h: u32) { self.picture = picture_for(pixel_w, pixel_h); }
 
     /// The picture's width in pixels.
-    pub fn width(&self) -> u32 { self.gsp.mode().width as u32 }
-
-    /// Starts a frame with `colour` everywhere.
-    fn begin(&mut self, colour: u8) {
-        let mode = *self.gsp.mode();
-        self.gsp.begin_frame();
-        self.gsp.env.origin = (0, 0);
-        self.gsp.env.clip = Rect::new(0, 0, mode.width as u32, mode.height as u32);
-        self.gsp.fill_rect_color(self.gsp.env.clip, colour & 15);
-    }
+    pub fn width(&self) -> u32 { self.picture.width }
 
     /// The splash screen, as the C64 shows it while the game loads: its picture over the middle of ours.
     pub fn splash(&mut self) -> Frame {
-        self.begin(0);
-        let wide = C64_WIDTH * CAPTION_PIXEL.0 as u32;
-        let left = (self.width() as i32 - wide as i32) / 2;
-        self.gsp.zoom_rect(self.splash, Rect::new(0, 0, C64_WIDTH, C64_HEIGHT), Rect::new(left, 0, wide, LINES));
-        self.gsp.take_frame()
+        let mut frame = Frame::new(self.picture, [0; 3]);
+        let wide = (C64_WIDTH * CAPTION_PIXEL.0 as u32) as f32;
+        let left = (self.width() as f32 - wide) / 2.0;
+        frame.over.push(Quad::image([left, 0.0, wide, LINES as f32], &self.splash, [255; 4]));
+        frame
     }
 
-    /// The vignette's alpha map for the picture's width, made the first time the width is used.
-    fn vignette(&mut self) -> Bitmap8 {
+    /// The vignette's alpha map for the picture's width (white, its alpha the map), made the first time
+    /// the width is used.
+    fn vignette(&mut self) -> Arc<Image> {
         let width = self.width();
-        if let Some(&(_, map)) = self.vignettes.iter().find(|(w, _)| *w == width) {
-            return map;
+        if let Some((_, map)) = self.vignettes.iter().find(|(w, _)| *w == width) {
+            return map.clone();
         }
-        let map = self.gsp.load_bitmap8(&vignette_alpha(width, LINES), width, width, LINES);
-        self.vignettes.push((width, map));
+        let rgba: Vec<u8> = vignette_alpha(width, LINES).iter().flat_map(|&a| [255, 255, 255, a]).collect();
+        let map = Image::new(width, LINES, rgba);
+        self.vignettes.push((width, map.clone()));
         map
     }
 
@@ -252,59 +259,50 @@ impl Painter {
     /// Draws the game as it stands. Call `Game::prepare_damage_feedback_frame` first, once per frame.
     pub fn frame(&mut self, game: &mut Game, bank: &AssetBank<'_>, segment: &Segment<'_>, o: &Options) -> (Frame, Drawn) {
         let width = self.width();
-        projection::set_viewport(Some(viewport(width)));
+        let view = viewport(width);
+        projection::set_viewport(Some(view));
         // Every model in full at any distance: the C64's levels of detail are not needed here.
         havoc::detail::set_full(true);
-        let r = &mut *self.renderer;
-        r.begin(game.sky_color());
-        game.render_with_shadows(r, &mut self.shadows, bank, segment);
-        // The reticle hides behind the player's own hull.
-        let aim = game.reticle_position().filter(|&(x, y)| !o.paused && !r.player_covers(x, y));
         let status = game.hud();
-        let drawn = Drawn { triangles: r.triangle_count, dropped: r.dropped };
-        let sky = r.clear_color();
+        let mut frame = Frame::new(self.picture, PALETTE_RGB[(game.sky_color() & 15) as usize]);
 
         // The shake: the C64's fine scroll, a hires pixel of it a pixel and a half here and a row two.
         let [scroll, border] = o.shake;
-        let shift = ((scroll & 7) as i32 * CAPTION_PIXEL.0 / 2, (((scroll >> 3) & 7) as i32 - 3) * CAPTION_PIXEL.1);
-        // The sky everywhere, also where the shake uncovers the picture's edge.
-        self.begin(sky);
-        self.gsp.env.origin = shift;
+        let shift = (((scroll & 7) as i32 * CAPTION_PIXEL.0 / 2) as f32, ((((scroll >> 3) & 7) as i32 - 3) * CAPTION_PIXEL.1) as f32);
 
-        // The world: dust first, so every triangle hides it.
+        // The space dust, under the world: every face hides it.
         if let Some(dust) = self.dust.prepare(status.section, status.mode, game.travel_time()) {
             for &(x, y) in dust.positions() {
                 if y < C64_HEIGHT as f32 {
-                    let at = ((x * width as f32 / C64_WIDTH as f32) as i32, (y * LINES as f32 / C64_HEIGHT as f32) as i32);
-                    self.gsp.fill_rect_color(Rect::new(at.0, at.1, 2, 2), space_dust::COLOR);
+                    let at = ((x * width as f32 / C64_WIDTH as f32).floor(), (y * LINES as f32 / C64_HEIGHT as f32).floor());
+                    frame.under.push(Quad::fill([at.0 + shift.0, at.1 + shift.1, 2.0, 2.0], colour(space_dust::COLOR)));
                 }
             }
         }
-        for c in self.renderer.commands() {
-            let protect = match c.coverage {
-                Coverage::Plain => Protect::Keep,
-                Coverage::Protect => Protect::Set,
-                Coverage::Terrain => Protect::Respect,
-            };
-            self.gsp.fill_triangle(c.points, c.color, protect);
-        }
 
-        // The vignette, over the world and under the captions.
+        // The world: every face the game emits, with depth and shadows.
+        game.render(&mut self.world, bank, segment);
+        let (faces, cast) = self.world.counts();
+        let mut world = self.world.take(&view);
+        world.view.centre[0] += shift.0;
+        world.view.centre[1] += shift.1;
+        frame.world = Some(world);
+        let drawn = Drawn { triangles: faces.min(u16::MAX as usize) as u16, cast: cast.min(u16::MAX as usize) as u16 };
+        // The reticle hides behind the player's own hull.
+        let aim = game.reticle_position().filter(|&(x, y)| !o.paused && !self.world.covers(&view, x, y));
+
+        // The vignette, over the world and under the captions; it does not shake.
         let shield_low = status.mode == GameMode::Playing && status.shield <= LOW_SHIELD;
-        if let Some((colour, alpha)) = self.vignette_now(border, shield_low, o.time_ms) {
+        if let Some((tint, alpha)) = self.vignette_now(border, shield_low, o.time_ms) {
             let map = self.vignette();
-            self.gsp.set_palet_entry(VIGNETTE_ENTRY, PALETTE_RGB[colour as usize]);
-            self.gsp.env.origin = (0, 0);
-            (self.gsp.env.ppop, self.gsp.env.alpha) = (Ppop::Blend, alpha);
-            self.gsp.fill_alpha(map, 0, 0, width, LINES, 0, 0, VIGNETTE_ENTRY);
-            (self.gsp.env.ppop, self.gsp.env.alpha) = (Ppop::Replace, 255);
-            self.gsp.env.origin = shift;
+            let [r, g, b, _] = colour(tint);
+            frame.over.push(Quad::image([0.0, 0.0, width as f32, LINES as f32], &map, [r, g, b, alpha]));
         }
 
         // The captions the C64 painted into its bitmap, band by band.
         let captions = Captions::new(width, status.mode);
         for band in 0..25u8 {
-            let mut ink = Ink { gsp: &mut self.gsp, top: band as i32 * havoc::render::BAND_HEIGHT as i32, captions };
+            let mut ink = Ink { quads: &mut frame.over, top: band as i32 * havoc::render::BAND_HEIGHT as i32, captions, shift };
             havoc::hud::draw(band, &mut ink, &status, o.serial);
             if o.paused {
                 havoc::hud::draw_paused(band, &mut ink);
@@ -327,16 +325,15 @@ impl Painter {
         for corner in 0..4u8 {
             let (shown, state) = if coop { (corner & 2, if corner & 1 != 0 { &second } else { &first }) } else { (corner, &first) };
             let (x, y) = readout_place(width, corner);
-            let mut readout = Readout { gsp: &mut self.gsp, x, y, accent: state.accent(shown) };
+            let mut readout = Readout { quads: &mut frame.over, x: x as f32 + shift.0, y: y as f32 + shift.1, accent: state.accent(shown) };
             hud_sprites::draw_corner(shown, state, &mut readout);
         }
 
-        // The reticle, on the overlay plane.
+        // The reticle, over everything.
         if let Some((x, y)) = aim {
-            // Two pixels square, centred on the aim point.
-            self.gsp.overlay_fill(Rect::new((x - 1.0).round() as i32 + shift.0, (y - 1.0).round() as i32 + shift.1, 2, 2), 1);
+            frame.over.push(Quad::fill([x.floor() + shift.0, y.floor() + shift.1, 2.0, 2.0], colour(RETICLE)));
         }
-        (self.gsp.take_frame(), drawn)
+        (frame, drawn)
     }
 }
 
@@ -350,17 +347,20 @@ fn readout_place(width: u32, corner: u8) -> (i32, i32) {
 
 /// `havoc::hud`'s band-local canvas as fills: rows are band rows, colours carry `HUD_INK`.
 struct Ink<'a> {
-    gsp: &'a mut Gsp,
+    quads: &'a mut Vec<Quad>,
     /// The band's first caption row.
     top: i32,
     captions: Captions,
+    shift: (f32, f32),
 }
 
 impl Ink<'_> {
     fn fill(&mut self, row: usize, first: usize, end: usize, color: u8, reach: bool) {
         let Some((y, h)) = self.captions.lines(self.top + row as i32) else { return };
         let (x, w) = self.captions.across(first as i32, end as i32, reach);
-        self.gsp.fill_rect_color(Rect::new(x, y, w as u32, h as u32), color & 15);
+        if w > 0 {
+            self.quads.push(Quad::fill([x as f32 + self.shift.0, y as f32 + self.shift.1, w as f32, h as f32], colour(color)));
+        }
     }
 }
 
@@ -388,9 +388,9 @@ impl Canvas for Ink<'_> {
 
 /// A cockpit corner as fills at its place in the picture, a sprite pixel a caption pixel.
 struct Readout<'a> {
-    gsp: &'a mut Gsp,
-    x: i32,
-    y: i32,
+    quads: &'a mut Vec<Quad>,
+    x: f32,
+    y: f32,
     accent: u8,
 }
 
@@ -398,14 +398,14 @@ impl hud_sprites::Surface for Readout<'_> {
     fn pixel(&mut self, x: u8, y: u8, color: u8) { self.span(x, x + 1, y, color); }
 
     fn span(&mut self, left: u8, right: u8, y: u8, color: u8) {
-        let colour = match color {
+        let index = match color {
             1 => SPRITE_GREY,
             2 => self.accent,
             _ => SPRITE_WHITE,
         };
         if right > left {
-            let (sx, sy) = CAPTION_PIXEL;
-            self.gsp.fill_rect_color(Rect::new(self.x + sx * left as i32, self.y + sy * y as i32, (sx * (right - left) as i32) as u32, sy as u32), colour);
+            let (sx, sy) = (CAPTION_PIXEL.0 as f32, CAPTION_PIXEL.1 as f32);
+            self.quads.push(Quad::fill([self.x + sx * left as f32, self.y + sy * y as f32, sx * (right - left) as f32, sy], colour(index)));
         }
     }
 }
@@ -414,8 +414,6 @@ impl hud_sprites::Surface for Readout<'_> {
 mod tests {
     use super::*;
     use havoc::host;
-    use havoc::render;
-    use shara_gsp::op::{ImageKind, triangle_covers};
 
     #[test]
     fn the_splash_decodes_to_the_sixteen_colours() {
@@ -426,17 +424,24 @@ mod tests {
         assert!(used >= 6, "a picture, not a flat field: {used} colours");
     }
 
+    /// The picture is 360 lines as wide as the window's shape, in steps of eight, from 4:3 to 12:5.
+    #[test]
+    fn the_picture_follows_the_window_s_shape() {
+        let width = |w, h| picture_for(w, h).width;
+        assert_eq!((width(1024, 768), width(1920, 1080), width(3440, 1440), width(600, 900), width(5000, 1000)), (480, 640, 864, 480, 864));
+        assert_eq!(picture_for(1280, 1024), Picture { width: 480, height: 360, refresh_mhz: 60_000 });
+        assert!((480..=864).step_by(8).all(|w| picture_for(w * 3, 1080).width == w), "each width is reached");
+    }
+
     #[test]
     fn glyph_rows_become_their_runs() {
-        let mut gsp = Gsp::new(Mode::wide360(640));
-        gsp.take_frame();
+        let mut quads = Vec::new();
         // Caption row 17 is line 8 + 2 x 17 and caption pixel 10 is pixel 80 + 3 x 10 of 640.
-        let mut ink = Ink { gsp: &mut gsp, top: 16, captions: Captions::new(640, GameMode::Playing) };
+        let mut ink = Ink { quads: &mut quads, top: 16, captions: Captions::new(640, GameMode::Playing), shift: (0.0, 0.0) };
         ink.glyph(1, 10, &[0b111, 0b101, 0b110, 0b011, 0b000], 0x81);
-        let f = gsp.take_frame();
-        let rects: Vec<Rect> = f.image_cmds.iter().map(|c| c.rect).collect();
-        assert_eq!(rects, [Rect::new(110, 42, 9, 2), Rect::new(110, 44, 3, 2), Rect::new(116, 44, 3, 2), Rect::new(110, 46, 6, 2), Rect::new(113, 48, 6, 2)]);
-        assert!(f.image_cmds.iter().all(|c| c.fcolor == 1), "the priority bit is not a colour");
+        let rects: Vec<[f32; 4]> = quads.iter().map(|q| q.rect).collect();
+        assert_eq!(rects, [[110.0, 42.0, 9.0, 2.0], [110.0, 44.0, 3.0, 2.0], [116.0, 44.0, 3.0, 2.0], [110.0, 46.0, 6.0, 2.0], [113.0, 48.0, 6.0, 2.0]]);
+        assert!(quads.iter().all(|q| q.color == colour(1)), "the priority bit is not a colour");
     }
 
     /// The captions' 200 rows fit the picture's lines in every mode: the rows kept are two lines each,
@@ -483,12 +488,11 @@ mod tests {
         for width in [480u32, 640, 864] {
             let view = viewport(width);
             // The C64 shows y/z = 100/133 at its picture's top edge and -100/133 at its bottom.
-            let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
-            assert!(near(view.project(Vec3::new(0.0, 1000.0, 1330.0)).1, 0.0));
-            assert!(near(view.project(Vec3::new(0.0, -1000.0, 1330.0)).1, 360.0));
-            assert_eq!(view.project(Vec3::new(0.0, 0.0, 500.0)), (width as f32 / 2.0, 180.0));
+            assert!(view.project(Vec3 { x: 0.0, y: 1000.0, z: 1330.0 }).1.abs() < 1e-3);
+            assert!((view.project(Vec3 { x: 0.0, y: -1000.0, z: 1330.0 }).1 - 360.0).abs() < 1e-3);
+            assert_eq!(view.project(Vec3 { x: 0.0, y: 0.0, z: 500.0 }), (width as f32 / 2.0, 180.0));
             // A unit of x/z is 272 pixels whatever the width: a wider picture shows more.
-            assert!(near(view.project(Vec3::new(500.0, 0.0, 500.0)).0, width as f32 / 2.0 + 272.0));
+            assert_eq!(view.project(Vec3 { x: 500.0, y: 0.0, z: 500.0 }).0, width as f32 / 2.0 + 272.0);
         }
     }
 
@@ -504,7 +508,7 @@ mod tests {
     }
 
     /// A hit's flash is the vignette in the colour the C64's border took, fading afterwards; a low shield
-    /// glows red; otherwise nothing is blended.
+    /// glows red; otherwise nothing is mixed in.
     #[test]
     fn the_vignette_flashes_fades_and_glows() {
         let mut painter = Painter::new(1280, 720);
@@ -518,7 +522,8 @@ mod tests {
         assert_eq!(painter.vignette_now(2, true, 2120), Some((2, FLASH_ALPHA as u8)), "a hit outshines the glow");
     }
 
-    /// A frame fills the picture's shape, whatever the window's, and drops no triangle.
+    /// A frame fills the picture's shape, whatever the window's: the sky's colour, the world, the hit's
+    /// vignette over all of it, the captions and readouts over that.
     #[test]
     fn a_frame_fills_the_window_s_shape() {
         for (window, width) in [((1024, 768), 480u32), ((1920, 1080), 640), ((3440, 1440), 864), ((600, 900), 480)] {
@@ -533,93 +538,15 @@ mod tests {
             painter.set_window(window.0, window.1);
             let options = Options { paused: false, fps_tenths: None, serial: 0, shake: [3 << 3, 2], time_ms: 0 };
             let (frame, drawn) = painter.frame(&mut game, &bank, &segment, &options);
-            assert_eq!((frame.mode.width as u32, frame.mode.height as u32, frame.mode.pixel_aspect), (width, 360, 1), "{window:?}");
-            assert!(drawn.triangles > 20 && drawn.dropped == 0, "{window:?}: {drawn:?}");
-            assert_eq!(frame.image_cmds[0].rect, Rect::new(0, 0, width, 360), "the sky fills the picture");
-            let blends = frame.image_cmds.iter().filter(|c| c.rect == Rect::new(0, 0, width, 360) && c.fcolor == VIGNETTE_ENTRY).count();
-            assert_eq!(blends, 1, "the hit's vignette covers the picture");
-            assert_eq!(frame.palette[VIGNETTE_ENTRY as usize], PALETTE_RGB[2]);
+            assert_eq!((frame.picture.width, frame.picture.height), (width, 360), "{window:?}");
+            assert!(drawn.triangles > 20, "{window:?}: {drawn:?}");
+            assert_eq!(frame.clear, PALETTE_RGB[(game.sky_color() & 15) as usize]);
+            let world = frame.world.as_ref().expect("a world");
+            assert_eq!(world.view.centre, [width as f32 / 2.0, 180.0], "at rest the shake moves nothing");
+            let vignette = frame.over.iter().position(|q| q.rect == [0.0, 0.0, width as f32, 360.0] && q.image.is_some()).expect("the hit's vignette covers the picture");
+            assert_eq!(&frame.over[vignette].color[..3], &PALETTE_RGB[2][..], "in the colour the border flashed");
+            assert!(frame.over.len() > vignette + 50, "the captions and readouts over it");
         }
         projection::set_viewport(None);
-    }
-
-    /// The card's commands paint the picture the game's own band rasteriser paints (before the C64's
-    /// cell limit), in the C64's own picture: the same triangles in the same order under the same fill
-    /// rule, but for a few dozen edge pixels a frame.
-    #[test]
-    fn the_card_s_triangles_paint_what_the_band_rasteriser_paints() {
-        projection::set_viewport(None);
-        let mut worst = 0usize;
-        for (stage, distance) in [(0u8, 5000u16), (1, 9000), (3, 26_000), (6, 12_000), (12, 7000), (16, 20_000)] {
-            let (model, data) = (host::model_bank(stage), host::segment_bank(stage));
-            let (bank, segment) = (AssetBank::new(&model).unwrap(), Segment::new(&data).unwrap());
-            let mut game = Game::preview_at(stage, distance);
-            for _ in 0..40 {
-                game.tick(&segment, &bank);
-            }
-            game.prepare_damage_feedback_frame();
-            let mut renderer = Box::new(Renderer::new());
-            let mut shadows = Box::new(ShadowFrame::new());
-            renderer.begin(game.sky_color());
-            game.render_with_shadows(&mut renderer, &mut shadows, &bank, &segment);
-            assert!(renderer.triangle_count > 20 && renderer.dropped == 0, "stage {stage}");
-
-            // The reference: the scene through `render_band_with_ambient`, the top band left as sky.
-            let mut reference = vec![0u8; 32_000];
-            let mut dust = SpaceDustFrame::EMPTY;
-            let status = game.hud();
-            let ambient = dust.prepare(status.section, status.mode, game.travel_time());
-            let specks: Vec<(f32, f32)> = ambient.iter().flat_map(|d| d.positions().iter().copied()).filter(|&(_, y)| y < C64_HEIGHT as f32).collect();
-            for band in 1..25u8 {
-                let mut pixels = [0u8; render::BAND_PIXELS];
-                renderer.render_band_with_ambient(band, &mut pixels, ambient);
-                reference[band as usize * 1280..][..1280].copy_from_slice(&pixels);
-            }
-            reference[..1280].fill(renderer.clear_color());
-
-            // The card: the sky, the dust and the triangles in the C64's picture, below its top band.
-            let mut gsp = Gsp::new(Mode::HAVOC);
-            let (px, py, pw, ph) = Mode::HAVOC_PICTURE;
-            gsp.begin_frame();
-            gsp.env.origin = (px, py);
-            gsp.env.clip = Rect::new(px, py, pw, ph);
-            gsp.fill_rect_color(Rect::new(0, 0, C64_WIDTH, C64_HEIGHT), renderer.clear_color());
-            gsp.env.clip = Rect::new(px, py + render::BAND_HEIGHT as i32, pw, ph - render::BAND_HEIGHT as u32);
-            for (x, y) in specks {
-                gsp.fill_rect_color(Rect::new(x as i32, y as i32, 1, 1), space_dust::COLOR);
-            }
-            for c in renderer.commands() {
-                let protect = match c.coverage {
-                    Coverage::Plain => Protect::Keep,
-                    Coverage::Protect => Protect::Set,
-                    Coverage::Terrain => Protect::Respect,
-                };
-                gsp.fill_triangle(c.points, c.color, protect);
-            }
-            let frame = gsp.take_frame();
-            let mut picture = vec![0u8; 32_000];
-            let mut protected = vec![false; 32_000];
-            for c in &frame.image_cmds {
-                for y in c.rect.y..c.rect.bottom() {
-                    for x in c.rect.x..c.rect.right() {
-                        if c.kind == ImageKind::Triangle && !triangle_covers(&c.tri, x, y) {
-                            continue;
-                        }
-                        let i = ((y - py) * 160 + (x - px)) as usize;
-                        if c.protect == Protect::Respect && protected[i] {
-                            continue;
-                        }
-                        picture[i] = c.fcolor;
-                        protected[i] |= c.protect == Protect::Set;
-                    }
-                }
-            }
-            let differing = picture.iter().zip(&reference).filter(|(a, b)| **a != (**b & 15)).count();
-            worst = worst.max(differing);
-            // The only differences are pixels whose centre an edge passes within rounding of: the card
-            // decides them by its edge functions, the band rasteriser by its stepped edges.
-            assert!(differing <= 48, "stage {stage}: {differing} of 32000 pixels differ from the band rasteriser");
-        }
-        println!("at most {worst} pixel(s) differ from the band rasteriser");
     }
 }

@@ -1,19 +1,23 @@
-//! The Vulkan plumbing: instance, device, swapchain or offscreen target, the card (its frame, its bitmap
-//! store and its palette as textures, and the pass that draws a frame's commands as quads, `card.rs`), the
-//! pass graph that shows the frame (Off: straight to the window; Crt: decode, glow, beam and composite,
-//! docs/crt.md) and the frame loop. Everything here is `unsafe` ash calls behind a safe `Gpu`; resources
+//! The Vulkan plumbing: instance, device, swapchain or offscreen target, the picture (the image a frame
+//! is drawn into: its quads and its 3D world, `picture.rs`, `world.rs`), the pass graph that shows the
+//! picture (Off: straight to the window; Crt: decode, glow, beam and composite, docs/crt.md; Monitor) and
+//! the frame loop. Everything here is `unsafe` ash calls behind a safe `Gpu`; resources
 //! are destroyed in `Drop` after `device_wait_idle`.
 use std::ffi::{CStr, CString, c_void};
 use std::fmt;
 use std::time::Instant;
 
 use ash::vk;
-use shara_gsp::{Frame, Mode, PALETTE_COLUMNS};
 
-use crate::card::{self, LAYER_BYTES, PALETTE_BYTES, STORE_ROWS, STORE_WIDTH};
+use crate::frame::{Frame, Picture};
 use crate::model::{self, Globals, Monitor, Timing};
 use crate::monitor::{self, Lean, MonitorRt};
 use crate::{CrtConfig, HdrMode, Tier};
+
+mod picture;
+mod world;
+use picture::{PICTURE_FORMAT, QuadPass};
+use world::{WorldPass, WorldSlot};
 
 /// Creates the window surface for a Vulkan instance (SDL's `vulkan_create_surface`).
 pub type SurfaceMaker<'a> = &'a dyn Fn(vk::Instance) -> Result<vk::SurfaceKHR, String>;
@@ -21,20 +25,15 @@ pub type SurfaceMaker<'a> = &'a dyn Fn(vk::Instance) -> Result<vk::SurfaceKHR, S
 /// A slot's first frame buffer; it grows when a frame needs more.
 const FRAME_BUFFER_BYTES: usize = 1 << 20;
 const FRAMES_IN_FLIGHT: usize = 2;
-/// Every image between the card's frame and the window: ten bits a gun in a 32-bit pixel (the video
+/// Every image between the picture and the window: ten bits a gun in a 32-bit pixel (the video
 /// signal as the cube root of the light, the beam's field as the display's code or the light's square
 /// root, the glow and the two tables as they are). Nothing in the presenter is wider than 32 bits a pixel.
 const INTERMEDIATE_FORMAT: vk::Format = vk::Format::A2B10G10R10_UNORM_PACK32;
-/// The card's frame and palette: eight bits per channel, the palette's bytes unchanged.
-const CARD_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
-const STORE_FORMAT: vk::Format = vk::Format::R8_UINT;
-/// Timestamps per slot: before the card's pass, after it, and after each pass of the tier.
+/// Timestamps per slot: before the picture's passes, after them, and after each pass of the tier.
 pub(crate) const MAX_TIER_PASSES: usize = 6;
 /// What the Crt tier's passes are called in `PresentReport::pass_names`.
 const CRT_PASS_NAMES: [&str; MAX_TIER_PASSES] = ["decode", "downsample", "blur-h", "blur-v", "beam", "composite"];
 const STAMPS: u32 = 2 + MAX_TIER_PASSES as u32;
-const CARD_VERT_SPV: &[u8] = include_bytes!("../shaders/card.vert.spv");
-const CARD_FRAG_SPV: &[u8] = include_bytes!("../shaders/card.frag.spv");
 const VERT_SPV: &[u8] = include_bytes!("../shaders/fullscreen.vert.spv");
 const OFF_FRAG_SPV: &[u8] = include_bytes!("../shaders/off.frag.spv");
 const DECODE_FRAG_SPV: &[u8] = include_bytes!("../shaders/decode.frag.spv");
@@ -76,8 +75,8 @@ pub enum CrtError {
     Unsupported(&'static str),
     Surface(String),
     Headless(&'static str),
-    /// The card's frames arrived out of order (a frame was skipped: its commands would be missing).
-    Card(&'static str),
+    /// A frame could not be prepared for the GPU.
+    Frame(&'static str),
 }
 
 impl fmt::Display for CrtError {
@@ -89,7 +88,7 @@ impl fmt::Display for CrtError {
             CrtError::Unsupported(what) => write!(f, "unsupported: {what}"),
             CrtError::Surface(e) => write!(f, "surface: {e}"),
             CrtError::Headless(what) => write!(f, "{what}"),
-            CrtError::Card(what) => write!(f, "card: {what}"),
+            CrtError::Frame(what) => write!(f, "frame: {what}"),
         }
     }
 }
@@ -114,13 +113,14 @@ pub struct PresentReport {
     pub hidden: bool,
     /// The swapchain was recreated (resize or out-of-date surface).
     pub recreated: bool,
-    /// Bytes written for the frame: its commands and bins, and its bitmap uploads (0 on a repeat).
+    /// Bytes written for the frame: its quads and its world's corners (0 on a repeat).
     pub uploaded: u32,
-    /// Image and overlay commands the card drew (0 on a repeat).
-    pub commands: u32,
-    /// GPU time of the card (uploads and the pass that draws the commands) for the frame this slot
-    /// carried two presents ago, when the device has timestamps and that present drew a new frame.
-    pub card_ns: Option<u64>,
+    /// Quads the picture drew (0 on a repeat).
+    pub quads: u32,
+    /// GPU time of the picture (the world's shadow maps and the pass that draws the quads and the world)
+    /// for the frame this slot carried two presents ago, when the device has timestamps and that present
+    /// drew a new frame.
+    pub picture_ns: Option<u64>,
     /// GPU time of each pass of the tier in that submission, in order (Off: the scan-out; Crt: decode,
     /// downsample, blur, blur, beam, composite; Monitor: the tables, signal, spot, glow, beam, face): the
     /// first `passes` are valid (0 without timestamps).
@@ -173,15 +173,6 @@ struct Output {
     /// The composite pass where the tube is flat and has no mask: the field stretched over the picture
     /// (`show.frag`; the composite's bindings).
     show: Pass,
-}
-
-/// The card's pass: its render pass (the frame, cleared), the bindings (the store, the palette) and the
-/// pipelines its commands are drawn with (indexed by `card::Pipe`).
-struct CardPass {
-    render_pass: vk::RenderPass,
-    set_layout: vk::DescriptorSetLayout,
-    layout: vk::PipelineLayout,
-    pipes: [vk::Pipeline; card::PIPES],
 }
 
 struct Pipelines {
@@ -241,12 +232,11 @@ struct Sets {
     blur_h: vk::DescriptorSet,
     blur_v: vk::DescriptorSet,
     composite: vk::DescriptorSet,
-    card: vk::DescriptorSet,
 }
 
 struct Slot {
     command_buffer: vk::CommandBuffer,
-    /// The frame buffer: the encoded frame (the commands' instance words, the palette, the uploads).
+    /// The frame buffer: the frame's quads' instance bytes.
     staging: vk::Buffer,
     staging_memory: vk::DeviceMemory,
     staging_ptr: *mut u8,
@@ -256,34 +246,25 @@ struct Slot {
     ubo_ptr: *mut u8,
     sized: Option<Sized>,
     sets: Sets,
+    /// The 3D world of the frame the slot carries.
+    world: WorldSlot,
     image_available: vk::Semaphore,
     in_flight: vk::Fence,
-    /// Tier passes the last submission timed (0: it wrote no timestamps), and whether it drew a card
-    /// frame.
+    /// Tier passes the last submission timed (0: it wrote no timestamps), and whether it drew a new
+    /// picture.
     timed_passes: u8,
-    timed_card: bool,
+    timed_picture: bool,
     timed_names: [&'static str; MAX_TIER_PASSES],
 }
 
-/// The bitmap store: an array texture of one-byte texels (`card::STORE_WIDTH` x `STORE_ROWS` a layer).
-#[derive(Clone, Copy)]
-struct Store {
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-    view: vk::ImageView,
-    layers: u32,
-}
-
-/// The card on the GPU: the frame its pass draws (the scan-out's size, read by the tier's first pass),
-/// the bitmap store and the palette, one instance shared by every slot (the queue orders one frame's
-/// writes after the previous frame's reads).
-struct Card {
+/// The picture on the GPU: the image a frame is drawn into (read by the tier's first pass) and its depth
+/// for the 3D world, one shared by every slot (the queue orders one frame's writes after the previous
+/// frame's reads).
+struct Canvas {
     frame: Image,
+    /// The picture's depth (reversed: near / z).
+    depth: Image,
     frame_fb: vk::Framebuffer,
-    store: Store,
-    palette: Image,
-    /// The palette the texture holds (`None` before the first frame).
-    palette_bytes: Option<[u8; PALETTE_BYTES]>,
 }
 
 /// The timestamp queries: `STAMPS` per slot.
@@ -320,15 +301,6 @@ struct OffPush {
     scan: [f32; 2],
     /// off_hdr.frag only: paper white in units of 10000 nits.
     white: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CardPush {
-    /// 2 / the frame's size in scan pixels.
-    scale: [f32; 2],
-    /// log2 of the scan pixels per image pixel.
-    shift: u32,
 }
 
 /// The device and everything on it.
@@ -389,11 +361,12 @@ pub struct Gpu {
     command_pool: vk::CommandPool,
     slots: Vec<Slot>,
     slot_index: usize,
-    card: Option<Card>,
-    card_pass: CardPass,
-    /// The serial of the last frame the card drew, and its mode.
-    applied: Option<u64>,
-    mode: Option<Mode>,
+    canvas: Option<Canvas>,
+    quad_pass: QuadPass,
+    /// The 3D world's pipelines and shadow maps.
+    world: Option<WorldPass>,
+    /// The size of the last frame drawn (what a repeat shows).
+    picture: Option<Picture>,
     /// Tests: the next `write_frame` fails, as an allocation might.
     #[cfg(test)]
     pub(crate) fail_next_write: bool,
@@ -462,7 +435,7 @@ impl Gpu {
         let pipelines = create_pipelines(&device, offscreen_pass)?;
         let output = create_output(&device, &pipelines, picked, window.is_some())?;
         let capture = if window.is_some() { Some(create_output(&device, &pipelines, capture_format(picked), false)?) } else { None };
-        let card_pass = create_card_pass(&device)?;
+        let quad_pass = picture::create_quad_pass(&device)?;
         // SAFETY: plain queries of the physical device this instance enumerated.
         let (family, limits) = unsafe { (instance.get_physical_device_queue_family_properties(physical)[queue_family as usize], instance.get_physical_device_properties(physical).limits) };
         let timestamps = if family.timestamp_valid_bits > 0 && limits.timestamp_period > 0.0 {
@@ -484,7 +457,7 @@ impl Gpu {
         };
         let pool_sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).descriptor_count(16 * FRAMES_IN_FLIGHT as u32),
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER).descriptor_count(FRAMES_IN_FLIGHT as u32),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER).descriptor_count(2 * FRAMES_IN_FLIGHT as u32),
         ];
         let pool_info = vk::DescriptorPoolCreateInfo::default().max_sets(12 * FRAMES_IN_FLIGHT as u32).pool_sizes(&pool_sizes);
         // SAFETY: valid create info on a live device.
@@ -533,18 +506,19 @@ impl Gpu {
             command_pool,
             slots: Vec::new(),
             slot_index: 0,
-            card: None,
-            card_pass,
-            applied: None,
+            canvas: None,
+            quad_pass,
+            world: None,
             #[cfg(test)]
             fail_next_write: false,
-            mode: None,
+            picture: None,
             timestamps,
             mode_dims: (0, 0, 0, 0),
             readback: None,
             last_present: None,
             virtual_dt_s: 1.0 / 60.0,
         };
+        gpu.world = Some(gpu.create_world_pass()?);
         gpu.create_target()?;
         Ok(gpu)
     }
@@ -671,93 +645,19 @@ impl Gpu {
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
     }
 
-    /// A bitmap store of `layers` layers, zero-filled, holding `from`'s contents when given (the device is
-    /// idle then), readable by shaders.
-    fn create_store(&self, layers: u32, from: Option<&Store>) -> Result<Store, CrtError> {
-        let info = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(STORE_FORMAT)
-            .extent(vk::Extent3D { width: STORE_WIDTH, height: STORE_ROWS, depth: 1 })
-            .mip_levels(1)
-            .array_layers(layers)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .initial_layout(vk::ImageLayout::UNDEFINED);
-        let range = |layers: u32| vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: layers };
-        // SAFETY: valid create info; the image, memory and view are destroyed together in `destroy_store`.
-        let store = unsafe {
-            let image = self.device.create_image(&info, None).at("create_image(store)")?;
-            let req = self.device.get_image_memory_requirements(image);
-            let alloc = vk::MemoryAllocateInfo::default()
-                .allocation_size(req.size)
-                .memory_type_index(self.find_memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)?);
-            let memory = self.device.allocate_memory(&alloc, None).at("allocate_memory(store)")?;
-            self.device.bind_image_memory(image, memory, 0).at("bind_image_memory(store)")?;
-            let view_info = vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D_ARRAY).format(STORE_FORMAT).subresource_range(range(layers));
-            let view = self.device.create_image_view(&view_info, None).at("create_image_view(store)")?;
-            Store { image, memory, view, layers }
+    /// Per-slot resources sized for the picture, and the canvas it is drawn into.
+    fn create_slots(&mut self, picture: &Picture) -> Result<(), CrtError> {
+        let scan_extent = vk::Extent2D { width: picture.width, height: picture.height };
+        let frame = self.create_image(PICTURE_FORMAT, scan_extent, vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED)?;
+        let depth = self.create_depth(scan_extent)?;
+        let frame_fb = {
+            let attachments = [frame.view, depth.view];
+            let info = vk::FramebufferCreateInfo::default().render_pass(self.quad_pass.render_pass).attachments(&attachments).width(scan_extent.width).height(scan_extent.height).layers(1);
+            // SAFETY: the views and render pass are live and compatible.
+            unsafe { self.device.create_framebuffer(&info, None) }.at("create_framebuffer(picture)")?
         };
-        let from = from.copied();
-        self.one_shot(|device, cb| {
-            let barrier = |image: vk::Image, layers: u32, old: vk::ImageLayout, new: vk::ImageLayout, src: vk::AccessFlags, dst: vk::AccessFlags| {
-                vk::ImageMemoryBarrier::default()
-                    .src_access_mask(src)
-                    .dst_access_mask(dst)
-                    .old_layout(old)
-                    .new_layout(new)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(range(layers))
-            };
-            let (undefined, dst, src, read) = (vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-            let (none, write, tread, sread) = (vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::SHADER_READ);
-            let (top, transfer, fragment) = (vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER);
-            // SAFETY: recorded into a live one-shot command buffer; neither image is in use.
-            unsafe {
-                device.cmd_pipeline_barrier(cb, top, transfer, vk::DependencyFlags::empty(), &[], &[], &[barrier(store.image, layers, undefined, dst, none, write)]);
-                device.cmd_clear_color_image(cb, store.image, dst, &vk::ClearColorValue { uint32: [0; 4] }, &[range(layers)]);
-                if let Some(old) = from {
-                    device.cmd_pipeline_barrier(cb, fragment, transfer, vk::DependencyFlags::empty(), &[], &[], &[barrier(old.image, old.layers, read, src, sread, tread)]);
-                    device.cmd_pipeline_barrier(cb, transfer, transfer, vk::DependencyFlags::empty(), &[], &[], &[barrier(store.image, layers, dst, dst, write, write)]);
-                    let layers_of = vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: old.layers };
-                    let copy = vk::ImageCopy::default().src_subresource(layers_of).dst_subresource(layers_of).extent(vk::Extent3D { width: STORE_WIDTH, height: STORE_ROWS, depth: 1 });
-                    device.cmd_copy_image(cb, old.image, src, store.image, dst, &[copy]);
-                }
-                device.cmd_pipeline_barrier(cb, transfer, fragment, vk::DependencyFlags::empty(), &[], &[], &[barrier(store.image, layers, dst, read, write, sread)]);
-            }
-        })?;
-        Ok(store)
-    }
-
-    fn destroy_store(&self, store: &Store) {
-        // SAFETY: the device is idle when the store is destroyed (callers wait first).
-        unsafe {
-            self.device.destroy_image_view(store.view, None);
-            self.device.destroy_image(store.image, None);
-            self.device.free_memory(store.memory, None);
-        }
-    }
-
-    /// Per-slot resources sized for the card's mode, and the card: the bitmap store is created on the
-    /// first present and kept across mode switches (`kept`); the frame is the mode's scan-out size.
-    fn create_slots(&mut self, mode: &shara_gsp::Mode, kept: Option<Store>) -> Result<(), CrtError> {
-        let scan_extent = vk::Extent2D { width: mode.overlay_width as u32, height: mode.height as u32 };
-        let fresh = kept.is_none();
-        let store = match kept {
-            Some(store) => store,
-            None => self.create_store(1, None)?,
-        };
-        let frame = self.create_image(CARD_FORMAT, scan_extent, vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED)?;
-        let frame_fb = self.create_framebuffer(self.card_pass.render_pass, frame.view, scan_extent)?;
-        let palette = self.create_image(CARD_FORMAT, vk::Extent2D { width: PALETTE_COLUMNS as u32, height: 1 }, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)?;
-        let (frame_view, store_view, palette_view) = (frame.view, store.view, palette.view);
-        self.card = Some(Card { frame, frame_fb, store, palette, palette_bytes: None });
-        if fresh {
-            self.applied = None;
-        }
+        let frame_view = frame.view;
+        self.canvas = Some(Canvas { frame, depth, frame_fb });
         let staging_size = FRAME_BUFFER_BYTES;
         let alloc = vk::CommandBufferAllocateInfo::default().command_pool(self.command_pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(FRAMES_IN_FLIGHT as u32);
         // SAFETY: valid allocation from this device's pool.
@@ -772,14 +672,13 @@ impl Gpu {
             p.blur.set_layout,
             p.blur.set_layout,
             p.composite.set_layout,
-            self.card_pass.set_layout,
         ];
         let ubo_size = std::mem::size_of::<Globals>();
         for &command_buffer in &command_buffers {
             let set_info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.descriptor_pool).set_layouts(&layouts);
             // SAFETY: the pool was sized for these sets.
             let s = unsafe { self.device.allocate_descriptor_sets(&set_info) }.at("allocate_descriptor_sets")?;
-            let sets = Sets { off: s[0], globals: s[1], decode: s[2], beam: s[3], downsample: s[4], blur_h: s[5], blur_v: s[6], composite: s[7], card: s[8] };
+            let sets = Sets { off: s[0], globals: s[1], decode: s[2], beam: s[3], downsample: s[4], blur_h: s[5], blur_v: s[6], composite: s[7] };
             let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
             let (staging, staging_memory) = self.create_buffer(staging_size, vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC, host)?;
             let (ubo, ubo_memory) = self.create_buffer(ubo_size, vk::BufferUsageFlags::UNIFORM_BUFFER, host)?;
@@ -792,11 +691,11 @@ impl Gpu {
             };
             self.write_textures(sets.off, &[(frame_view, self.nearest)]);
             self.write_textures(sets.decode, &[(frame_view, self.nearest)]);
-            self.write_textures(sets.card, &[(store_view, self.nearest), (palette_view, self.nearest)]);
             let ubo_info = [vk::DescriptorBufferInfo { buffer: ubo, offset: 0, range: ubo_size as u64 }];
             let ubo_write = vk::WriteDescriptorSet::default().dst_set(sets.globals).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo_info);
             // SAFETY: the set and buffer are live.
             unsafe { self.device.update_descriptor_sets(&[ubo_write], &[]) };
+            let world = self.create_world_slot()?;
             let sem = vk::SemaphoreCreateInfo::default();
             let fence = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
             // SAFETY: valid create infos.
@@ -812,28 +711,29 @@ impl Gpu {
                 ubo_ptr,
                 sized: None,
                 sets,
+                world,
                 image_available,
                 in_flight,
                 timed_passes: 0,
-                timed_card: false,
+                timed_picture: false,
                 timed_names: [""; MAX_TIER_PASSES],
             });
         }
-        self.mode_dims = (mode.width as u32, mode.height as u32, mode.overlay_width as u32, mode.pixel_aspect as u32);
-        self.virtual_dt_s = 1000.0 / mode.refresh_mhz().max(1) as f32;
+        self.mode_dims = (picture.width, picture.height, picture.width, 1);
+        self.virtual_dt_s = 1000.0 / picture.refresh_mhz.max(1) as f32;
         Ok(())
     }
 
-    /// Destroys the per-slot resources and the card; with `keep_store`, the bitmap store survives and is
-    /// returned (a mode switch).
-    fn destroy_slots(&mut self, keep_store: bool) -> Option<Store> {
-        // The monitor reads the card's frame.
+    /// Destroys the per-slot resources and the canvas.
+    fn destroy_slots(&mut self) {
+        // The monitor reads the picture.
         self.destroy_monitor();
         let slots = std::mem::take(&mut self.slots);
         for s in &slots {
             if let Some(sized) = &s.sized {
                 self.destroy_sized(sized);
             }
+            self.destroy_world_slot(&s.world);
             // SAFETY: the device is idle; each handle was created by it and is destroyed once.
             unsafe {
                 self.device.unmap_memory(s.staging_memory);
@@ -846,17 +746,11 @@ impl Gpu {
                 self.device.destroy_fence(s.in_flight, None);
             }
         }
-        let mut kept = None;
-        if let Some(card) = self.card.take() {
+        if let Some(canvas) = self.canvas.take() {
             // SAFETY: the device is idle; the framebuffer is destroyed once.
-            unsafe { self.device.destroy_framebuffer(card.frame_fb, None) };
-            self.destroy_image(&card.frame);
-            self.destroy_image(&card.palette);
-            if keep_store {
-                kept = Some(card.store);
-            } else {
-                self.destroy_store(&card.store);
-            }
+            unsafe { self.device.destroy_framebuffer(canvas.frame_fb, None) };
+            self.destroy_image(&canvas.frame);
+            self.destroy_image(&canvas.depth);
         }
         if !slots.is_empty() {
             let buffers: Vec<vk::CommandBuffer> = slots.iter().map(|s| s.command_buffer).collect();
@@ -866,7 +760,6 @@ impl Gpu {
                 let _ = self.device.reset_descriptor_pool(self.descriptor_pool, vk::DescriptorPoolResetFlags::empty());
             }
         }
-        kept
     }
 
     /// The device is idle.
@@ -876,7 +769,7 @@ impl Gpu {
         }
     }
 
-    /// The Monitor tier for the card's frame and the live output, made (again) when either is new.
+    /// The Monitor tier for the picture and the live output, made (again) when either is new.
     fn ensure_monitor(&mut self) -> Result<(), CrtError> {
         let output = (self.output.render_pass, self.output.format);
         if self.monitor_host.as_ref().is_some_and(|h| h.output == output) {
@@ -885,7 +778,7 @@ impl Gpu {
         // SAFETY: wait before destroying what the GPU may still read.
         unsafe { self.device.device_wait_idle() }.at("device_wait_idle(monitor)")?;
         self.destroy_monitor();
-        let frame = &self.card.as_ref().expect("the card exists once the slots do").frame;
+        let frame = &self.canvas.as_ref().expect("the canvas exists once the slots do").frame;
         let shared = monitor::Shared {
             instance: self.instance.clone(),
             physical: self.physical,
@@ -894,7 +787,7 @@ impl Gpu {
             command_pool: self.command_pool,
             memory_properties: self.memory_properties,
         };
-        let crt = monitor::Crt::new(&shared, frame.view, CARD_FORMAT, [frame.extent.width, frame.extent.height], output.0, FRAMES_IN_FLIGHT, self.monitor_rt.clone(), self.lean)?;
+        let crt = monitor::Crt::new(&shared, frame.view, PICTURE_FORMAT, [frame.extent.width, frame.extent.height], output.0, FRAMES_IN_FLIGHT, self.monitor_rt.clone(), self.lean)?;
         self.monitor_host = Some(MonitorHost { shared, crt, output });
         Ok(())
     }
@@ -1107,34 +1000,26 @@ impl Gpu {
         (origin, size)
     }
 
-    /// Applies `frame` (once: a frame already applied, or `None`, repeats the picture at a new host
-    /// refresh) and draws it.
+    /// Draws `frame`'s picture and shows it, or (`None`) shows the last picture again at a new host
+    /// refresh.
     pub fn present(&mut self, frame: Option<&Frame>) -> Result<PresentReport, CrtError> {
-        let mode = match (frame, self.mode) {
-            (Some(f), _) => f.mode,
-            (None, Some(m)) => m,
+        let picture = match (frame, self.picture) {
+            (Some(f), _) => f.picture,
+            (None, Some(p)) => p,
             (None, None) => return Err(CrtError::Headless("nothing to repeat: no frame presented yet")),
         };
-        let dims = (mode.width as u32, mode.height as u32, mode.overlay_width as u32, mode.pixel_aspect as u32);
+        let dims = (picture.width, picture.height, picture.width, 1);
         if self.slots.is_empty() {
-            self.create_slots(&mode, None)?;
+            self.create_slots(&picture)?;
         } else if self.mode_dims != dims {
-            // A mode switch (shara_gsp::Gsp::set_mode): the store keeps its contents; the frame that
-            // switched draws the whole of the new frame.
+            // A new picture size (the window's shape changed): the frame that brings it draws the whole of
+            // the new picture.
             // SAFETY: wait before replacing the images the GPU may still read.
             unsafe { self.device.device_wait_idle() }.at("device_wait_idle")?;
-            let kept = self.destroy_slots(true);
-            self.create_slots(&mode, kept)?;
+            self.destroy_slots();
+            self.create_slots(&picture)?;
         }
-        // A card's first frame (`previous == 0`) may be applied again at any time; any other frame applies
-        // once, right after its predecessor (its uploads are in the store exactly once, in order).
-        let execute = frame.filter(|f| f.previous == 0 || self.applied != Some(f.serial));
-        if let Some(f) = execute
-            && f.previous != 0
-            && self.applied != Some(f.previous)
-        {
-            return Err(CrtError::Card("a frame was skipped or presented out of order"));
-        }
+        let execute = frame;
         let mut report = PresentReport::default();
         if self.target.is_none() {
             if !self.create_target()? {
@@ -1161,13 +1046,13 @@ impl Gpu {
         unsafe { self.device.wait_for_fences(&[self.slots[si].in_flight], true, u64::MAX) }.at("wait_for_fences")?;
         self.read_times(si, &mut report);
         // The frame goes into the slot's buffers before anything is acquired or reset: a failure here
-        // leaves the fence signalled and the card as it was, so the frame can be presented again.
+        // leaves the fence signalled and the picture as it was, so the frame can be presented again.
         let encoded = match execute {
             Some(f) => {
-                let e = card::encode(f);
+                let e = picture::encode(f);
                 self.write_frame(si, &e, f)?;
-                report.uploaded = e.bytes as u32;
-                report.commands = e.commands;
+                report.uploaded = (e.bytes.len() + f.world.as_ref().map_or(0, |w| std::mem::size_of_val(w.vertices.as_slice()))) as u32;
+                report.quads = e.quads();
                 Some(e)
             }
             None => None,
@@ -1184,7 +1069,7 @@ impl Gpu {
                 Ok(index) => index,
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                     self.destroy_target();
-                    // Nothing is acquired or submitted yet: the card is as it was.
+                    // Nothing is acquired or submitted yet: the picture is as it was.
                     if !self.create_target()? {
                         report.hidden = true;
                         return Ok(report);
@@ -1259,10 +1144,9 @@ impl Gpu {
         unsafe { self.device.reset_fences(&[s.in_flight]) }.at("reset_fences")?;
         // SAFETY: the command buffer was recorded for this submission; the fence is reset.
         unsafe { self.device.queue_submit(self.queue, &[submit], s.in_flight) }.at("queue_submit")?;
-        // The card's state changes only once its frame is on the queue.
-        if let (Some(f), Some(e)) = (execute, &encoded) {
-            (self.applied, self.mode) = (Some(f.serial), Some(f.mode));
-            self.card.as_mut().expect("the card exists once the slots do").palette_bytes = Some(e.palette);
+        // What a repeat shows changes only once the frame is on the queue.
+        if let Some(f) = execute {
+            self.picture = Some(f.picture);
         }
         if let Some(loader) = &self.swapchain_loader {
             let target = self.target.as_ref().unwrap();
@@ -1312,7 +1196,7 @@ impl Gpu {
     /// The GPU times of the slot's last submission (its fence has been waited on) into `report`.
     fn read_times(&mut self, si: usize, report: &mut PresentReport) {
         let s = &mut self.slots[si];
-        let (passes, card) = (std::mem::take(&mut s.timed_passes) as usize, std::mem::take(&mut s.timed_card));
+        let (passes, drew) = (std::mem::take(&mut s.timed_passes) as usize, std::mem::take(&mut s.timed_picture));
         let names = s.timed_names;
         let Some(t) = self.timestamps.as_ref() else { return };
         if passes == 0 {
@@ -1324,7 +1208,7 @@ impl Gpu {
             return;
         }
         let ns = |a: u64, b: u64| (((b & t.mask).wrapping_sub(a & t.mask) & t.mask) as f64 * t.period_ns as f64) as u64;
-        report.card_ns = card.then(|| ns(ticks[0], ticks[1]));
+        report.picture_ns = drew.then(|| ns(ticks[0], ticks[1]));
         for k in 0..passes {
             report.pass_ns[k] = ns(ticks[1 + k], ticks[2 + k]);
         }
@@ -1332,25 +1216,22 @@ impl Gpu {
         report.pass_names = names;
     }
 
-    /// Writes the encoded frame and its uploads into the slot's frame buffer, growing it and the store
-    /// first when they are too small.
-    fn write_frame(&mut self, si: usize, e: &card::Encoded, f: &Frame) -> Result<(), CrtError> {
+    /// Writes the encoded frame into the slot's buffers (its quads' instances, growing the frame buffer
+    /// when it is too small; its world), uploading the images it shows that the GPU has not seen.
+    fn write_frame(&mut self, si: usize, e: &picture::Encoded, f: &Frame) -> Result<(), CrtError> {
         #[cfg(test)]
         if std::mem::take(&mut self.fail_next_write) {
-            return Err(CrtError::Card("the frame could not be written (test)"));
+            return Err(CrtError::Frame("the frame could not be written (test)"));
         }
-        if e.store_end > self.card.as_ref().expect("the card exists once the slots do").store.layers as u64 * LAYER_BYTES {
-            self.grow_store(e.store_end)?;
-        }
-        if e.bytes as usize > self.slots[si].staging_size {
-            self.grow_frame_buffer(si, e.bytes as usize)?;
+        self.ensure_images(f)?;
+        if e.bytes.len() > self.slots[si].staging_size {
+            self.grow_frame_buffer(si, e.bytes.len())?;
         }
         let s = &self.slots[si];
         // SAFETY: the frame buffer maps `staging_size` bytes of host-coherent memory that the GPU is not
         // reading (this slot's fence was waited on).
-        let out = unsafe { std::slice::from_raw_parts_mut(s.staging_ptr, s.staging_size) };
-        card::write(e, f, out);
-        Ok(())
+        unsafe { std::ptr::copy_nonoverlapping(e.bytes.as_ptr(), s.staging_ptr, e.bytes.len()) };
+        self.write_world(si, f.world.as_ref())
     }
 
     /// Replaces the slot's frame buffer with one of at least `bytes` (the slot is idle).
@@ -1371,101 +1252,6 @@ impl Gpu {
         let s = &mut self.slots[si];
         (s.staging, s.staging_memory, s.staging_ptr, s.staging_size) = (buffer, memory, ptr, size);
         Ok(())
-    }
-
-    /// Replaces the bitmap store with one of at least `end` bytes holding the same contents.
-    fn grow_store(&mut self, end: u64) -> Result<(), CrtError> {
-        // SAFETY: wait before replacing an image the GPU may still read.
-        unsafe { self.device.device_wait_idle() }.at("device_wait_idle(store)")?;
-        let old = self.card.as_ref().unwrap().store;
-        let new = self.create_store((end.div_ceil(LAYER_BYTES) as u32).max(old.layers * 2), Some(&old))?;
-        self.destroy_store(&old);
-        let card = self.card.as_mut().unwrap();
-        card.store = new;
-        let palette_view = card.palette.view;
-        for i in 0..self.slots.len() {
-            self.write_textures(self.slots[i].sets.card, &[(new.view, self.nearest), (palette_view, self.nearest)]);
-        }
-        Ok(())
-    }
-
-    /// Records the card: the frame's uploads into the store, the palette when it changed, then the pass
-    /// that clears the frame to palette entry 0 and draws one quad per command, run by run. The pass's
-    /// dependencies order it after the previous frame's reads and before this frame's scan-out.
-    fn record_card(&self, cb: vk::CommandBuffer, si: usize, e: &card::Encoded) {
-        let card = self.card.as_ref().expect("the card exists once the slots do");
-        let s = &self.slots[si];
-        let cp = &self.card_pass;
-        let device = &self.device;
-        let (transfer, fragment) = (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER);
-        let (dst, read) = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-        // Copies frame-buffer bytes into an image the shaders read, between two layout transitions.
-        let upload = |image: vk::Image, layers: u32, old: vk::ImageLayout, regions: &[vk::BufferImageCopy]| {
-            let range = vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: layers };
-            let barrier = |old: vk::ImageLayout, new: vk::ImageLayout, src: vk::AccessFlags, dst: vk::AccessFlags| {
-                [vk::ImageMemoryBarrier::default()
-                    .src_access_mask(src)
-                    .dst_access_mask(dst)
-                    .old_layout(old)
-                    .new_layout(new)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(range)]
-            };
-            // SAFETY: recorded into the slot's command buffer outside any render pass; the regions lie
-            // inside the frame buffer and the image (`write_frame` grew them).
-            unsafe {
-                device.cmd_pipeline_barrier(cb, fragment, transfer, vk::DependencyFlags::empty(), &[], &[], &barrier(old, dst, vk::AccessFlags::SHADER_READ, vk::AccessFlags::TRANSFER_WRITE));
-                device.cmd_copy_buffer_to_image(cb, s.staging, image, dst, regions);
-                device.cmd_pipeline_barrier(cb, transfer, fragment, vk::DependencyFlags::empty(), &[], &[], &barrier(dst, read, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ));
-            }
-        };
-        let layers = |layer: u32| vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: layer, layer_count: 1 };
-        if !e.uploads.is_empty() {
-            let regions: Vec<vk::BufferImageCopy> = e
-                .uploads
-                .iter()
-                .flat_map(|&(base, at, len)| card::store_regions(base, at, len))
-                .map(|r| {
-                    vk::BufferImageCopy::default()
-                        .buffer_offset(r.at)
-                        .image_subresource(layers(r.layer))
-                        .image_offset(vk::Offset3D { x: r.x as i32, y: r.y as i32, z: 0 })
-                        .image_extent(vk::Extent3D { width: r.w, height: r.h, depth: 1 })
-                })
-                .collect();
-            upload(card.store.image, card.store.layers, read, &regions);
-        }
-        if card.palette_bytes != Some(e.palette) {
-            let region = vk::BufferImageCopy::default().buffer_offset(e.palette_at).image_subresource(layers(0)).image_extent(vk::Extent3D { width: PALETTE_COLUMNS as u32, height: 1, depth: 1 });
-            // The whole palette is rewritten: its old contents (none, the first time) are not kept.
-            upload(card.palette.image, 1, vk::ImageLayout::UNDEFINED, &[region]);
-        }
-        let extent = card.frame.extent;
-        // Alpha is the protected bit (`card::Pipe`): clear.
-        let key = [e.palette[0] as f32 / 255.0, e.palette[1] as f32 / 255.0, e.palette[2] as f32 / 255.0, 0.0];
-        let clear_values = [vk::ClearValue { color: vk::ClearColorValue { float32: key } }];
-        let rp = vk::RenderPassBeginInfo::default().render_pass(cp.render_pass).framebuffer(card.frame_fb).render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent }).clear_values(&clear_values);
-        let push = CardPush { scale: [2.0 / extent.width as f32, 2.0 / extent.height as f32], shift: self.mode_dims.3.trailing_zeros() };
-        // SAFETY: recorded into the slot's command buffer; every handle is live, the set matches the
-        // pipelines' layout, the instance buffer holds `e.words`, and `CardPush` is plain `repr(C)` data
-        // read for upload only.
-        unsafe {
-            device.cmd_begin_render_pass(cb, &rp, vk::SubpassContents::INLINE);
-            let viewport = vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 };
-            device.cmd_set_viewport(cb, 0, &[viewport]);
-            device.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent }]);
-            device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, cp.layout, 0, &[s.sets.card], &[]);
-            let bytes = std::slice::from_raw_parts((&push as *const CardPush).cast::<u8>(), std::mem::size_of::<CardPush>());
-            device.cmd_push_constants(cb, cp.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
-            device.cmd_bind_vertex_buffers(cb, 0, &[s.staging], &[0]);
-            for run in &e.runs {
-                device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, cp.pipes[run.pipe as usize]);
-                device.cmd_draw(cb, 4, run.count, 0, run.first);
-            }
-            device.cmd_end_render_pass(cb);
-        }
     }
 
     /// A full-screen pass: bind, viewport/scissor, descriptors, optional push constants, one triangle.
@@ -1507,7 +1293,7 @@ impl Gpu {
         }
     }
 
-    fn record(&mut self, si: usize, image_index: u32, picture: ([f32; 2], [f32; 2]), tables: (LutKey, Option<MaskKey>), route: (bool, bool), execute: Option<&card::Encoded>) -> Result<(), CrtError> {
+    fn record(&mut self, si: usize, image_index: u32, picture: ([f32; 2], [f32; 2]), tables: (LutKey, Option<MaskKey>), route: (bool, bool), execute: Option<&picture::Encoded>) -> Result<(), CrtError> {
         let (origin, size) = picture;
         let (lut_key, mask_key) = tables;
         let (plain, wide) = route;
@@ -1525,7 +1311,7 @@ impl Gpu {
             let begin = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             device.begin_command_buffer(cb, &begin).at("begin_command_buffer")?;
         }
-        // Timestamps: one before the card, one after it and one after each pass of the tier.
+        // Timestamps: one before the picture, one after it and one after each pass of the tier.
         let pool = self.timestamps.as_ref().map(|t| t.pool);
         let mut stamps = 0u32;
         let mut stamp = |device: &ash::Device| {
@@ -1541,7 +1327,7 @@ impl Gpu {
         }
         stamp(device);
         if let Some(e) = execute {
-            self.record_card(cb, si, e);
+            self.record_picture(cb, si, e);
         }
         stamp(device);
         let s = &self.slots[si];
@@ -1612,7 +1398,7 @@ impl Gpu {
             }
         }
         let timed = (stamps.saturating_sub(2) as u8, execute.is_some() && stamps > 0);
-        (self.slots[si].timed_passes, self.slots[si].timed_card) = timed;
+        (self.slots[si].timed_passes, self.slots[si].timed_picture) = timed;
         self.slots[si].timed_names = names;
         if self.live == Tier::Crt
             && let Some(sized) = self.slots[si].sized.as_mut()
@@ -1695,7 +1481,7 @@ impl Gpu {
         }
     }
 
-    /// Renders the card's current picture at `size` through the live tier and monitor settings into an
+    /// Renders the current picture at `size` through the live tier and monitor settings into an
     /// offscreen image and reads it back as RGBA8 (the window's screenshot; sRGB also when the window
     /// shows HDR10).
     pub fn capture(&mut self, size: (u32, u32)) -> Result<Vec<u8>, CrtError> {
@@ -1731,7 +1517,7 @@ impl Drop for Gpu {
         unsafe {
             let _ = self.device.device_wait_idle();
             self.destroy_monitor();
-            self.destroy_slots(false);
+            self.destroy_slots();
             for (table, fb) in self.tone.take().into_iter().chain(self.mask.take()) {
                 self.device.destroy_framebuffer(fb, None);
                 self.destroy_image(&table);
@@ -1741,13 +1527,10 @@ impl Drop for Gpu {
                 self.device.destroy_buffer(buffer, None);
                 self.device.free_memory(memory, None);
             }
-            let cp = &self.card_pass;
-            for &pipe in &cp.pipes {
-                self.device.destroy_pipeline(pipe, None);
+            if let Some(w) = self.world.take() {
+                self.destroy_world_pass(&w);
             }
-            self.device.destroy_pipeline_layout(cp.layout, None);
-            self.device.destroy_descriptor_set_layout(cp.set_layout, None);
-            self.device.destroy_render_pass(cp.render_pass, None);
+            self.destroy_quad_pass();
             destroy_output(&self.device, &self.output);
             if let Some(capture) = &self.capture {
                 destroy_output(&self.device, capture);
@@ -2176,72 +1959,3 @@ fn create_sampler(device: &ash::Device, filter: vk::Filter, address: vk::Sampler
     unsafe { device.create_sampler(&info, None) }.at("create_sampler")
 }
 
-/// The card's pass and pipelines (`shaders/card.vert`, `card.frag`): a triangle strip per instance, the
-/// instance a command's sixteen words; Replace writes the colour, Blend mixes it over the frame by its
-/// alpha. The frame's own alpha is each pixel's protected bit: only Set writes it (1), and Respect mixes
-/// its colour in by one minus it, so protected pixels keep theirs.
-fn create_card_pass(device: &ash::Device) -> Result<CardPass, CrtError> {
-    let render_pass = create_sampled_pass(device, CARD_FORMAT, vk::AttachmentLoadOp::CLEAR)?;
-    let set_layout = set_layout(device, &[vk::DescriptorType::COMBINED_IMAGE_SAMPLER; 2])?;
-    let layouts = [set_layout];
-    let stages_of_push = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
-    let push = [vk::PushConstantRange::default().stage_flags(stages_of_push).offset(0).size(std::mem::size_of::<CardPush>() as u32)];
-    let pl_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&push);
-    // SAFETY: valid create infos on a live device; the modules are destroyed after the pipelines are built.
-    unsafe {
-        let layout = device.create_pipeline_layout(&pl_info, None).at("create_pipeline_layout(card)")?;
-        let vert = shader_module(device, CARD_VERT_SPV, "create_shader_module(card.vert)")?;
-        let frag = shader_module(device, CARD_FRAG_SPV, "create_shader_module(card.frag)")?;
-        let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(c"main"),
-        ];
-        let stride = (shara_gsp::op::CMD_WORDS * 4) as u32;
-        let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(stride).input_rate(vk::VertexInputRate::INSTANCE)];
-        let attributes: Vec<vk::VertexInputAttributeDescription> =
-            (0..4).map(|i| vk::VertexInputAttributeDescription::default().location(i).binding(0).format(vk::Format::R32G32B32A32_UINT).offset(i * 16)).collect();
-        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
-        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_STRIP);
-        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
-        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).front_face(vk::FrontFace::COUNTER_CLOCKWISE).line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let pipeline = |pipe: card::Pipe| -> Result<vk::Pipeline, CrtError> {
-            let rgb = vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B;
-            let (mask, blend, src, dst) = match pipe {
-                card::Pipe::Replace => (rgb, false, vk::BlendFactor::ONE, vk::BlendFactor::ZERO),
-                card::Pipe::Blend => (rgb, true, vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::ONE_MINUS_SRC_ALPHA),
-                card::Pipe::Set => (vk::ColorComponentFlags::RGBA, false, vk::BlendFactor::ONE, vk::BlendFactor::ZERO),
-                card::Pipe::Respect => (rgb, true, vk::BlendFactor::ONE_MINUS_DST_ALPHA, vk::BlendFactor::DST_ALPHA),
-            };
-            let attachment = [vk::PipelineColorBlendAttachmentState::default()
-                .color_write_mask(mask)
-                .blend_enable(blend)
-                .src_color_blend_factor(src)
-                .dst_color_blend_factor(dst)
-                .color_blend_op(vk::BlendOp::ADD)
-                .src_alpha_blend_factor(vk::BlendFactor::ONE)
-                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-                .alpha_blend_op(vk::BlendOp::ADD)];
-            let blend_state = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachment);
-            let info = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&stages)
-                .vertex_input_state(&vertex_input)
-                .input_assembly_state(&assembly)
-                .viewport_state(&viewport)
-                .rasterization_state(&raster)
-                .multisample_state(&multisample)
-                .color_blend_state(&blend_state)
-                .dynamic_state(&dynamic)
-                .layout(layout)
-                .render_pass(render_pass)
-                .subpass(0);
-            Ok(device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None).map_err(|(_, e)| CrtError::Vk { result: e, at: "create_graphics_pipelines(card)" })?[0])
-        };
-        let pipes = [pipeline(card::Pipe::Replace)?, pipeline(card::Pipe::Blend)?, pipeline(card::Pipe::Set)?, pipeline(card::Pipe::Respect)?];
-        device.destroy_shader_module(vert, None);
-        device.destroy_shader_module(frag, None);
-        Ok(CardPass { render_pass, set_layout, layout, pipes })
-    }
-}

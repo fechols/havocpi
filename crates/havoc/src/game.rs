@@ -30,7 +30,7 @@ pub const MISSION_DISTANCE: u32 = assets::SEGMENT_DISTANCE * assets::SEGMENT_COU
 /// Scenic crossing length in rail units (eight seconds at cruise speed).
 pub const TRANSITION_TICKS: f32 = 400.0;
 /// Fixed camera-space backdrop geometry; nearer scene geometry still occludes it.
-pub(crate) const STATIC_SKY: u8 = 2;
+pub const STATIC_SKY: u8 = 2;
 const PLAYER_Z: f32 = 180.0;
 /// Beats a barrel roll spins for.
 const ROLL_TICKS: f32 = 25.0;
@@ -2655,6 +2655,15 @@ impl Game {
                 fn scenery_last(&mut self, prefix: u16) {
                     self.sink.scenery_last(prefix);
                 }
+                fn begin_mesh(&mut self) {
+                    self.sink.begin_mesh();
+                }
+                fn backdrop(&mut self, piece: crate::Backdrop) -> bool {
+                    self.sink.backdrop(match piece {
+                        crate::Backdrop::Peak { points, color, drift } => crate::Backdrop::Peak { points, color: crate::victory::fade_color(color, self.ticks), drift },
+                        crate::Backdrop::Body { body, centre, radius, .. } => crate::Backdrop::Body { body, centre, radius, fade: self.ticks },
+                    })
+                }
                 fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
                     self.sink.triangle(
                         a,
@@ -3117,6 +3126,19 @@ impl Game {
             fn shadow_caster(&mut self, caster: crate::shadow::Caster) {
                 self.sink.shadow_caster(caster);
             }
+            fn begin_mesh(&mut self) {
+                self.sink.begin_mesh();
+            }
+            fn backdrop(&mut self, piece: crate::Backdrop) -> bool {
+                self.sink.backdrop(match piece {
+                    // A skyline's peaks are the sky's: they drift with it.
+                    crate::Backdrop::Peak { mut points, color, drift } => {
+                        crate::render::drift_sky(&mut points, STATIC_SKY, self.parallax[0], self.parallax[1]);
+                        crate::Backdrop::Peak { points, color, drift: [drift[0] + self.parallax[0], drift[1] + self.parallax[1]] }
+                    }
+                    body => body,
+                })
+            }
         }
         let mut drifted = SkyDrift {
             sink,
@@ -3297,6 +3319,9 @@ impl<S: GeometrySink> SceneBudget<'_, S> {
     }
 }
 impl<S: GeometrySink> GeometrySink for SceneBudget<'_, S> {
+    fn begin_mesh(&mut self) {
+        self.sink.begin_mesh();
+    }
     #[inline(never)]
     fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         let before = self.sink.checkpoint();
