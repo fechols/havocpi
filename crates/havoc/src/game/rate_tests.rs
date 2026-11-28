@@ -698,3 +698,51 @@ fn the_clock_wraps_without_a_jump() {
         assert!(run.game.ticks < 4.0 * dt, "the clock wrapped at {hz} Hz: {}", run.game.ticks);
     }
 }
+
+/// A missile picks its target once a beat, on the tick that crosses one, at
+/// every rate: the candidates it draws from, and so its random pick and the
+/// generator's state, do not depend on the tick length. Here a fighter
+/// passes the missile before the first beat ends.
+#[test]
+fn missiles_pick_the_same_targets() {
+    let mut picks: Vec<Vec<(u8, u8)>> = Vec::new();
+    for hz in RATES {
+        let mut run = Run::new(hz, 12, false);
+        let mut seen = Vec::new();
+        for round in 0..6i16 {
+            run.game.actors = [Actor::EMPTY; ACTORS];
+            for (slot, x) in [-90, -30, 30, 90].into_iter().enumerate() {
+                run.game.actors[slot + 1] = Actor {
+                    pos: Vec3::new(f32::from(x + round * 7), 0.0, 2000.0),
+                    origin_x: f32::from(x + round * 7),
+                    kind: assets::FIGHTER,
+                    hp: 3,
+                    approach_speed: 8.0,
+                    ..Actor::EMPTY
+                };
+            }
+            // Five units ahead of the missile: passed before the first beat
+            // ends, still ahead after a 120 Hz tick.
+            // It comes first in id order, so it shifts every rank.
+            run.game.actors[0] = Actor {
+                pos: Vec3::new(150.0, 60.0, 205.0),
+                origin_x: 150.0,
+                origin_y: 60.0,
+                kind: assets::FIGHTER,
+                hp: 3,
+                approach_speed: 8.0,
+                ..Actor::EMPTY
+            };
+            run.game.shots[0] = Shot { pos: Vec3::new(0.0, 0.0, 200.0), kind: 3, damage: 4, ..Shot::EMPTY };
+            run.game.set_missile_lock(0, 0);
+            run.half(0, true);
+            assert_eq!(run.game.shots[0].kind, 3, "round {round} at {hz} Hz: the missile is still flying");
+            seen.push((run.game.missile_lock(0), run.game.missile_rng));
+        }
+        picks.push(seen);
+    }
+    assert!(picks[0].iter().all(|&(lock, _)| (2..=5).contains(&lock)), "{:?}", picks[0]);
+    for (hz, seen) in RATES.iter().zip(&picks) {
+        assert_eq!(seen, &picks[0], "picks at {hz} Hz");
+    }
+}

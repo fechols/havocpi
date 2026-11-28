@@ -2374,8 +2374,22 @@ impl Game {
     #[inline(never)]
     fn steer_missile(&mut self, shot: &mut Shot, target: &mut u8, bank: &AssetBank<'_>) {
         {
+            // A held lock is followed every tick. Picking a new one draws
+            // from `missile_rng`, so it happens once a beat (on the tick
+            // that crosses one) at every tick rate, so its candidates are the
+            // same; until then an unlocked missile straightens out, as with
+            // no target.
+            let aim = if self.clock_beats().is_empty() {
+                let held = self.missile_candidate(shot.pos, *target, bank);
+                if held.is_none() {
+                    *target = 0;
+                }
+                held
+            } else {
+                self.missile_target(shot.pos, target, bank)
+            };
             let (dx, dy) =
-                if let Some((target, closing)) = self.missile_target(shot.pos, target, bank) {
+                if let Some((target, closing)) = aim {
                     let dz = (target.z - shot.pos.z).max(closing);
                     (
                         missile_velocity(target.x - shot.pos.x, closing, dz),
