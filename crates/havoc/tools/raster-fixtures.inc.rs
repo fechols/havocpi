@@ -183,6 +183,87 @@ fn f32_spans_stay_within_one_pixel_of_an_exact_oracle() {
     assert!(exact * 100 >= total * 99, "{exact} of {total} spans exact");
 }
 
+/// Triangles that stress the edge arithmetic: one corner far above or below
+/// the picture (as a vertex just past the near plane projects), or a nearly
+/// horizontal edge across the picture.
+fn each_extreme_fixture(mut visit: impl FnMut(Triangle)) {
+    let mut random = 0x7a11_e0f5u32;
+    let unit = |random: &mut u32| (next_random(random) % 65536) as f32 / 65536.0;
+    for case in 0..2000 {
+        let mut x = [0.0f32; 3];
+        let mut y = [0.0f32; 3];
+        for corner in 0..3 {
+            x[corner] = unit(&mut random) * 200.0 - 20.0;
+            y[corner] = unit(&mut random) * 220.0 - 10.0;
+        }
+        if case % 2 == 0 {
+            // A far corner: 1e4 to 1e6 rows away, up to 1e5 columns out.
+            let far = 10f32.powf(4.0 + 2.0 * unit(&mut random));
+            y[0] = if case % 4 == 0 { -far } else { 200.0 + far };
+            x[0] = (unit(&mut random) - 0.5) * 2e5 * unit(&mut random);
+        } else {
+            // A shallow edge, 1e-4 to 1e-1 rows over the whole picture width,
+            // crossing a row centre.
+            let rise = 10f32.powf(-4.0 + 3.0 * unit(&mut random));
+            let centre = (next_random(&mut random) % 200) as f32 + 0.5;
+            x[0] = -40.0 + unit(&mut random) * 30.0;
+            x[1] = 170.0 + unit(&mut random) * 30.0;
+            y[0] = centre - unit(&mut random) * rise;
+            y[1] = y[0] + rise;
+            if case % 4 == 3 {
+                x.swap(0, 1);
+            }
+        }
+        visit(fixture_triangle(x, y));
+    }
+}
+
+/// The exact x where the triangle's edges cross a row centre, in f64.
+fn oracle_edges(triangle: &Triangle, row: usize) -> std::vec::Vec<f64> {
+    let centre = row as f64 + 0.5;
+    let mut xs = std::vec::Vec::new();
+    for edge in 0..3 {
+        let next = (edge + 1) % 3;
+        let mut a = (triangle.x[edge] as f64, triangle.y[edge] as f64);
+        let mut b = (triangle.x[next] as f64, triangle.y[next] as f64);
+        if a.1 > b.1 {
+            core::mem::swap(&mut a, &mut b);
+        }
+        if centre >= a.1 && centre < b.1 {
+            xs.push(a.0 + (b.0 - a.0) * (centre - a.1) / (b.1 - a.1));
+        }
+    }
+    xs
+}
+
+#[test]
+fn far_corners_and_shallow_edges_match_the_oracle_exactly() {
+    let mut checked = 0usize;
+    each_extreme_fixture(|triangle| {
+        let painted = painted_rows(triangle);
+        for row in 0..HEIGHT {
+            // Allow a pixel only where an edge passes within float error
+            // (a hundredth of a pixel) of a pixel centre.
+            let edges = oracle_edges(&triangle, row);
+            let near_centre = edges.iter().any(|x| ((x - 0.5) - (x - 0.5).round()).abs() < 1e-2);
+            let oracle = oracle_span(&triangle, row);
+            if near_centre {
+                continue;
+            }
+            checked += 1;
+            let empty = |span: Option<(i64, i64)>| span.filter(|s| s.0 < s.1);
+            assert_eq!(
+                empty(painted[row]),
+                empty(oracle),
+                "x{:?} y{:?} row{row}",
+                triangle.x,
+                triangle.y
+            );
+        }
+    });
+    assert!(checked > 100_000, "fixtures must reach the picture ({checked} rows)");
+}
+
 /// How many of the given triangles cover each pixel, each rasterized alone
 /// through the persistent band pass.
 fn coverage_counts(triangles: &[Triangle]) -> std::vec::Vec<[u8; WIDTH]> {

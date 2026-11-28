@@ -616,19 +616,46 @@ fn near_intersection(a: Vec3, b: Vec3) -> Vec3 {
     Vec3::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, NEAR)
 }
 
-/// A triangle's long edge and upper short edge: each edge's x at the centre of
-/// pixel row 0 and its change per row, in pixels. Row r's x is `x + step * r`,
-/// computed from the edge's own corners alone, so every path through the
-/// raster (and every triangle sharing the edge) gets exactly the same x.
+/// An edge from `a` to `b` (`a` the upper corner, the leftmost on a tie) and
+/// its change of x per row, in pixels.
+///
+/// A row's x is measured from whichever corner is nearer that row and
+/// clamped to the edge's own columns, so neither a corner far off the
+/// picture nor a nearly horizontal edge (a huge step) costs precision. It is
+/// computed from the edge's corners and the row alone, so every path through
+/// the raster (and every triangle sharing the edge) gets exactly the same x.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RasterEdge {
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    step: f32,
+}
+impl RasterEdge {
+    const EMPTY: Self = Self { ax: 0.0, ay: 0.0, bx: 0.0, by: 0.0, step: 0.0 };
+
+    /// The edge's x at the centre of pixel row `row`.
+    #[inline(always)]
+    fn x(&self, row: u8) -> f32 {
+        let centre = f32::from(row) + 0.5;
+        let x = if centre - self.ay <= self.by - centre {
+            self.ax + (centre - self.ay) * self.step
+        } else {
+            self.bx + (centre - self.by) * self.step
+        };
+        x.clamp(self.ax.min(self.bx), self.ax.max(self.bx))
+    }
+}
+
+/// A triangle's long edge and upper short edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RasterHead {
-    long_x: f32,
-    long_step: f32,
-    short_x: f32,
-    short_step: f32,
+    long: RasterEdge,
+    short: RasterEdge,
 }
 impl RasterHead {
-    const EMPTY: Self = Self { long_x: 0.0, long_step: 0.0, short_x: 0.0, short_step: 0.0 };
+    const EMPTY: Self = Self { long: RasterEdge::EMPTY, short: RasterEdge::EMPTY };
 }
 
 /// The rest of a prepared triangle: its lower short edge (as `RasterHead`'s)
@@ -636,8 +663,7 @@ impl RasterHead {
 /// lie inside).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RasterTail {
-    lower_x: f32,
-    lower_step: f32,
+    lower: RasterEdge,
     top: u8,
     middle: u8,
     bottom: u8,
@@ -645,8 +671,7 @@ struct RasterTail {
 }
 impl RasterTail {
     const EMPTY: Self = Self {
-        lower_x: 0.0,
-        lower_step: 0.0,
+        lower: RasterEdge::EMPTY,
         top: 0,
         middle: 0,
         bottom: 0,
@@ -843,15 +868,12 @@ fn row_of(y: f32) -> f32 {
     (y - 0.5).ceil()
 }
 
-/// An edge from `a` to `b` (`ay <= by`): x at the centre of pixel row 0 and
-/// the change of x per row.
+/// An edge from `a` to `b` (`ay <= by`). A horizontal edge never spans a
+/// row centre, so its step is never used.
 #[inline(always)]
-fn prepare_edge(ax: f32, ay: f32, bx: f32, by: f32) -> (f32, f32) {
-    if ay == by {
-        return (0.0, 0.0);
-    }
-    let step = (bx - ax) / (by - ay);
-    (ax + (0.5 - ay) * step, step)
+fn prepare_edge(ax: f32, ay: f32, bx: f32, by: f32) -> RasterEdge {
+    let step = if ay == by { 0.0 } else { (bx - ax) / (by - ay) };
+    RasterEdge { ax, ay, bx, by, step }
 }
 
 fn prepare_triangle(triangle: &Triangle) -> (RasterHead, RasterTail) {
@@ -891,9 +913,9 @@ fn prepare_triangle_into(triangle: &Triangle, head: &mut RasterHead, tail: &mut 
         tail.color_flags = triangle.color
             | orientation
             | (triangle.reserved & (crate::TERRAIN_CLEAR_GEOMETRY | crate::EXTERIOR_TERRAIN));
-        (head.long_x, head.long_step) = prepare_edge(ax, ay, cx, cy);
-        (head.short_x, head.short_step) = prepare_edge(ax, ay, bx, by);
-        (tail.lower_x, tail.lower_step) = prepare_edge(bx, by, cx, cy);
+        head.long = prepare_edge(ax, ay, cx, cy);
+        head.short = prepare_edge(ax, ay, bx, by);
+        tail.lower = prepare_edge(bx, by, cx, cy);
     }
 }
 
@@ -938,13 +960,8 @@ fn raster_rows(
 /// The left and right edges' x at the centre of row `y` (within the triangle).
 #[inline(always)]
 fn row_span(head: &RasterHead, tail: &RasterTail, y: u8) -> (f32, f32) {
-    let row = y as f32;
-    let long = head.long_x + head.long_step * row;
-    let short = if y < tail.middle {
-        head.short_x + head.short_step * row
-    } else {
-        tail.lower_x + tail.lower_step * row
-    };
+    let long = head.long.x(y);
+    let short = if y < tail.middle { head.short.x(y) } else { tail.lower.x(y) };
     if tail.color_flags & 16 != 0 {
         (long, short)
     } else {
