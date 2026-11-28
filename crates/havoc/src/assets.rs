@@ -40,11 +40,11 @@ pub const SHADOW_SPEC_SIZE: usize = 12;
 // Version 10 preserves stereo digital tracks in a 16 MiB REU with a 128 KiB PCM ring.
 // Version 9 added mono digital tracks and a mutable PCM ring in an 8 MiB REU.
 // Version 8 packed code and music into the unchanged first MiB.
-// Version 7 stored mesh vertices as i8 with a per-mesh shift (SMA4 banks); SMA6
-// banks now store them as f32 world units;
+// Version 7 stored mesh vertices as i8 with a per-mesh shift (SMA4 banks);
 // version 6 extended the checked campaign through orbital combat and the gate.
 // Version 17 packs assets/code below $080000 using 2 KiB overlay address units.
-pub const PACKAGE_ID: u32 = 0x534D1100;
+// Version 18 stores mesh vertices as f32 world units in 4 KiB model banks.
+pub const PACKAGE_ID: u32 = 0x534D1200;
 pub const PLAYER: u8 = 0;
 pub const FIGHTER: u8 = 1;
 pub const DIVER: u8 = 2;

@@ -557,10 +557,13 @@ fn sma6_banks_reserve_shadow_tail_and_reject_old_culling_contracts() {
         old[..4].copy_from_slice(b"SMA5");
         assert!(matches!(AssetBank::new(&old), Err(AssetError::Magic)));
     }
-    let mut previous_package = header();
-    put32(&mut previous_package, 4, 0x534D0B00);
-    seal_header(&mut previous_package);
-    assert_eq!(validate_header(&previous_package), Err(AssetError::Version));
+    // An older version, and the last package with 8-bit vertices.
+    for previous in [0x534D0B00, 0x534D1100] {
+        let mut previous_package = header();
+        put32(&mut previous_package, 4, previous);
+        seal_header(&mut previous_package);
+        assert_eq!(validate_header(&previous_package), Err(AssetError::Version));
+    }
 }
 
 #[test]

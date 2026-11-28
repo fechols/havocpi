@@ -217,7 +217,7 @@ pub fn zoom_source(c: &ImageCmd, x: i32, y: i32) -> Option<(u32, u32)> {
 /// The edge function of the edge from `a` to `b` at `q`: positive with `q` on its right (in image
 /// coordinates, y down). Both triangles sharing an edge evaluate it with its endpoints in the same
 /// order (the lower first, then the leftmost), so they get exactly opposite values and the edge is
-/// watertight. Returns the value for `a` to `b` and whether the edge was taken reversed.
+/// watertight. Returns the value for `a` to `b`.
 #[inline(always)]
 pub(crate) fn edge(a: (f32, f32), b: (f32, f32), q: (f32, f32)) -> f32 {
     let flip = (b.1, b.0) < (a.1, a.0);

@@ -477,12 +477,10 @@ impl Renderer {
     /// pass requires begin(); the borrow prevents geometry changes during a pass.
     #[inline(never)]
     pub fn raster_pass(&mut self) -> Option<RasterPass<'_>> {
-        let required = if false { 1 } else { 0 };
-        if self.padding != required {
+        if self.padding != 0 {
             return None;
         }
         self.padding = 2;
-        #[allow(unused_mut)]
         let mut pass = RasterPass::new(self);
         pass.prepare(None);
         Some(pass)
