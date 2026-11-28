@@ -646,29 +646,41 @@ pub fn model_bank(level: u8) -> [u8; MODEL_SIZE] {
     let medal = medal_model(&models[PLAYER as usize]);
     models.push(medal);
     finish_model_surfaces(info, &mut models);
-    // Bake the larger combat meshes so the C64 retains identity transforms and
-    // the existing model-bank size. Slot three also supplies the boss turrets.
-    for id in FIGHTER..=CARRIER {
-        let pivot_y = if id == TURRET { ground_pivot_y } else { 0 };
-        for vertex in &mut models[id as usize].0 {
-            vertex[0] = enemy_scale(id, vertex[0]);
-            vertex[1] = pivot_y + enemy_scale(id, vertex[1] - pivot_y);
-            vertex[2] = enemy_scale(id, vertex[2]);
-        }
-    }
-    for (id, (vertices, faces)) in models.iter().enumerate() {
+    // Bake the larger combat meshes at their scale. Slot three also supplies
+    // the boss turrets.
+    let scale = |id: u8| if id == CARRIER || (id == TURRET && info.boss_kind != 0) { BOSS_SCALE as f32 } else { 1.5 };
+    let baked: Vec<Vec<[f32; 3]>> = models
+        .iter()
+        .enumerate()
+        .map(|(id, (vertices, _))| {
+            let id = id as u8;
+            vertices
+                .iter()
+                .map(|v| {
+                    let [x, y, z] = v.map(f32::from);
+                    if (FIGHTER..=CARRIER).contains(&id) {
+                        let (s, pivot_y) = (scale(id), if id == TURRET { f32::from(ground_pivot_y) } else { 0.0 });
+                        [x * s, pivot_y + (y - pivot_y) * s, z * s]
+                    } else {
+                        [x, y, z]
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    for (id, ((_, faces), vertices)) in models.iter().zip(&baked).enumerate() {
         let d = 16 + id * 8;
-        let shift = mesh_shift(vertices);
         put16(&mut b, d, cursor as u16);
         b[d + 2] = vertices.len() as u8;
         b[d + 3] = faces.len() as u8;
-        b[d + 6] = shift;
-        // SMA6 renders every face with backface culling; byte seven is reserved.
+        // Every face is rendered with backface culling; bytes six and seven
+        // are reserved.
+        b[d + 6] = 0;
         b[d + 7] = 0;
         for vertex in vertices {
             for v in vertex {
-                b[cursor] = quantize_coordinate(*v, shift) as u8;
-                cursor += 1;
+                b[cursor..cursor + 4].copy_from_slice(&v.to_le_bytes());
+                cursor += 4;
             }
         }
         put16(&mut b, d + 4, cursor as u16);
@@ -685,17 +697,17 @@ pub fn model_bank(level: u8) -> [u8; MODEL_SIZE] {
             _ => (0, 0),
         };
         if family != 0 {
-            // Use the final quantized geometry, including enemy/boss scaling.
-            let extent = |axis| {
-                let mut min = i16::MAX;
-                let mut max = i16::MIN;
+            // Use the final geometry, including enemy/boss scaling: the
+            // footprint's centre and half extent in whole units, covering it.
+            let extent = |axis: usize| {
+                let mut min = f32::MAX;
+                let mut max = f32::MIN;
                 for vertex in vertices {
-                    let value = (quantize_coordinate(vertex[axis], shift) as i16) << shift;
-                    min = min.min(value);
-                    max = max.max(value);
+                    min = min.min(vertex[axis]);
+                    max = max.max(vertex[axis]);
                 }
-                let center = (min + max) / 2;
-                (center, (center - min).max(max - center) as u16)
+                let center = ((min + max) / 2.0).round();
+                (center as i16, (center - min).max(max - center).ceil() as u16)
             };
             let (x, half_x) = extent(0);
             let (z, half_z) = extent(2);
@@ -718,7 +730,7 @@ pub fn model_bank(level: u8) -> [u8; MODEL_SIZE] {
 
 type Model = (Vec<[i16; 3]>, Vec<[u8; 4]>);
 
-/// Finish the explicitly authored surfaces before coordinate quantization.
+/// Finish the explicitly authored surfaces before the meshes are baked.
 /// Thin wings and gun plates have real reverse-wound back faces; solid hulls
 /// have closed outward surfaces. No rendering exception is stored in the bank.
 fn finish_model_surfaces(info: StageInfo, models: &mut [Model]) {
@@ -800,46 +812,6 @@ fn finish_model_surfaces(info: StageInfo, models: &mut [Model]) {
             carrier.1.push([4, 5, 9, color]);
         }
     }
-}
-
-/// Round half away from zero so mirrored vertices stay exactly symmetric.
-pub fn quantize_coordinate(value: i16, shift: u8) -> i8 {
-    let magnitude = value.unsigned_abs() as u32;
-    let rounded = if shift == 0 {
-        magnitude
-    } else {
-        (magnitude + (1 << (shift - 1))) >> shift
-    };
-    assert!(
-        rounded <= 127,
-        "coordinate {value} does not fit shift {shift}"
-    );
-    if value < 0 {
-        -(rounded as i8)
-    } else {
-        rounded as i8
-    }
-}
-
-/// The smallest shift under which every coordinate of the mesh fits an `i8`.
-/// Integer meshes within ±127 keep shift 0 and are stored exactly.
-pub fn mesh_shift(vertices: &[[i16; 3]]) -> u8 {
-    let largest = vertices
-        .iter()
-        .flat_map(|v| v.iter().map(|c| c.unsigned_abs() as u32))
-        .max()
-        .unwrap_or(0);
-    for shift in 0..=MAX_MESH_SHIFT {
-        let rounded = if shift == 0 {
-            largest
-        } else {
-            (largest + (1 << (shift - 1))) >> shift
-        };
-        if rounded <= 127 {
-            return shift;
-        }
-    }
-    panic!("mesh extent {largest} exceeds the largest supported shift");
 }
 
 fn customize_stage_models(info: StageInfo, models: &mut [Model]) {
@@ -1646,7 +1618,7 @@ pub fn model_directory() -> [u8; MODEL_DIRECTORY_SIZE] {
 }
 
 /// Author the complete lateral movement envelope outside the visible near
-/// plane. Use the final quantized meshes, every rendered roll and either LOD
+/// plane. Use the final baked meshes, every rendered roll and either LOD
 /// silhouette; collision radii do not describe these hulls.
 fn flying_lane_limits(index: u8) -> [(i16, i16); 2] {
     let models = model_bank(index);

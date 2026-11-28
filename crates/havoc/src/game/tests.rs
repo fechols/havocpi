@@ -484,12 +484,14 @@ const fn test_bank_bytes(level: u8) -> [u8; assets::COMMON_SIZE] {
         data[at] = assets::MODEL_DATA_OFFSET as u8;
         data[at + 2] = 3;
         data[at + 3] = 1;
-        data[at + 4] = (assets::MODEL_DATA_OFFSET + 9) as u8;
+        // Three vertices at the origin (all-zero f32 bytes), then one face.
+        data[at + 4] = (assets::MODEL_DATA_OFFSET + 3 * assets::VERTEX_BYTES) as u8;
         mesh += 1;
     }
-    data[assets::MODEL_DATA_OFFSET + 10] = 1;
-    data[assets::MODEL_DATA_OFFSET + 11] = 2;
-    data[assets::MODEL_DATA_OFFSET + 12] = 15;
+    let face = assets::MODEL_DATA_OFFSET + 3 * assets::VERTEX_BYTES;
+    data[face + 1] = 1;
+    data[face + 2] = 2;
+    data[face + 3] = 15;
     data
 }
 pub(super) fn test_bank(level: u8) -> AssetBank<'static> {
@@ -4934,10 +4936,10 @@ fn model_bank_for_tests() -> [u8; assets::COMMON_SIZE] {
         data[directory..directory + 2].copy_from_slice(&(cursor as u16).to_le_bytes());
         data[directory + 2] = 3;
         data[directory + 3] = if id == 4 { 17 } else { 12 };
-        for vertex in [[-20i8, -10, -5], [20, -10, 5], [0, 20, 0]] {
+        for vertex in [[-20.0f32, -10.0, -5.0], [20.0, -10.0, 5.0], [0.0, 20.0, 0.0]] {
             for axis in vertex {
-                data[cursor] = axis as u8;
-                cursor += 1;
+                data[cursor..cursor + 4].copy_from_slice(&axis.to_le_bytes());
+                cursor += 4;
             }
         }
         data[directory + 4..directory + 6].copy_from_slice(&(cursor as u16).to_le_bytes());

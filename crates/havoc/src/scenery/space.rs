@@ -588,7 +588,7 @@ pub fn scenic_carrier(sink: &mut SceneSink<'_>, context: &Decoration) {
     }
     // Keep an additional near row until its entire hull passes the camera.
     // Alternating sides follow the world row when the 128-unit window advances.
-    // Keep their inward hull tips clear of the Dreadnought's +/-332 nacelles.
+    // Keep their inward hull tips clear of the Dreadnought's +/-330 nacelles.
     let phase = cycle(ticks, 128.0);
     for i in 0..3 {
         let z = 52.0 + i as f32 * 1024.0 - phase;

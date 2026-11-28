@@ -1,8 +1,9 @@
 //! Bounded, little-endian asset views shared by the host baker and 6510 runtime.
 use crate::Vec3;
-pub const COMMON_SIZE: usize = 3072;
-/// The model prefix remains resident throughout gameplay.
-pub const MODEL_SIZE: usize = 2048;
+/// A model bank followed by space the C64's common bank also held.
+pub const COMMON_SIZE: usize = MODEL_SIZE + 1024;
+/// A stage's model bank: descriptors, enemy specs, meshes, shadow specs.
+pub const MODEL_SIZE: usize = 4096;
 pub const SEGMENT_SIZE: usize = 2048;
 /// Only this prefix of a packaged segment is needed during gameplay.
 pub const SEGMENT_CACHE_SIZE: usize = 512;
@@ -20,14 +21,14 @@ pub const DIGITAL_RING_SIZE: u32 = crate::digital::RING_BYTES;
 pub const DIGITAL_MUSIC_CAPACITY: u32 = crate::digital::MUSIC_CAPACITY;
 pub const DIGITAL_VICTORY_CAPACITY: u32 = DIGITAL_RING_OFFSET - DIGITAL_VICTORY_OFFSET;
 pub const COMMON_OFFSET: u32 = 0x1000;
-pub const SEGMENTS_OFFSET: u32 = 0x2000;
+pub const SEGMENTS_OFFSET: u32 = 0x3000;
 pub const PACKAGE_HEADER_SIZE: usize = 64;
 pub const PACKAGE_CHECKSUM_OFFSET: usize = PACKAGE_HEADER_SIZE - 2;
 pub const SEGMENT_CHECKSUM_OFFSET: usize = 20;
 pub const MODEL_DIRECTORY_OFFSET: u32 = 0x40;
 pub const MODEL_DIRECTORY_SIZE: usize = 64;
 pub const MODEL_DIRECTORY_CHECKSUM_OFFSET: usize = MODEL_DIRECTORY_SIZE - 2;
-pub const MODEL_BANKS_OFFSET: u32 = 0x00b000;
+pub const MODEL_BANKS_OFFSET: u32 = 0x00c000;
 pub const MODEL_COUNT: u8 = 9;
 pub const ENEMY_SPECS_OFFSET: usize = 16 + MODEL_COUNT as usize * 8;
 pub const ENEMY_SPEC_SIZE: usize = 8;
@@ -39,7 +40,8 @@ pub const SHADOW_SPEC_SIZE: usize = 12;
 // Version 10 preserves stereo digital tracks in a 16 MiB REU with a 128 KiB PCM ring.
 // Version 9 added mono digital tracks and a mutable PCM ring in an 8 MiB REU.
 // Version 8 packed code and music into the unchanged first MiB.
-// Version 7 stores mesh vertices as i8 with a per-mesh shift (SMA4 banks);
+// Version 7 stored mesh vertices as i8 with a per-mesh shift (SMA4 banks); SMA6
+// banks now store them as f32 world units;
 // version 6 extended the checked campaign through orbital combat and the gate.
 // Version 17 packs assets/code below $080000 using 2 KiB overlay address units.
 pub const PACKAGE_ID: u32 = 0x534D1100;
@@ -54,10 +56,8 @@ pub const ROCK: u8 = 7;
 pub const MEDAL: u8 = 8;
 /// A ROCK encounter is a small shootable fragment instead of a solid obstacle.
 pub const SMALL_DEBRIS: u8 = 2;
-/// Largest per-mesh coordinate shift: `i8` vertices in units of up to eight.
-pub const MAX_MESH_SHIFT: u8 = 3;
-/// Bytes per stored vertex: `i8` x, y, z in units of `1 << shift`.
-pub const VERTEX_BYTES: usize = 3;
+/// Bytes per stored vertex: little-endian `f32` x, y, z in world units.
+pub const VERTEX_BYTES: usize = 12;
 /// Boss hulls and their side units keep the original uniform enlargement,
 /// baked into meshes, collision descriptors and the boss layout constants.
 pub const BOSS_SCALE: i16 = 2;
@@ -240,10 +240,16 @@ impl<'a> AssetBank<'a> {
                 || fo > SHADOW_SPECS_OFFSET
                 || fo < vo + vc * VERTEX_BYTES
                 || fo + fc * 4 > SHADOW_SPECS_OFFSET
-                || data[d + 6] > MAX_MESH_SHIFT
+                || data[d + 6] != 0
                 || data[d + 7] != 0
             {
                 return Err(AssetError::Bounds);
+            }
+            for v in 0..vc * 3 {
+                let at = vo + v * 4;
+                if !f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]).is_finite() {
+                    return Err(AssetError::Bounds);
+                }
             }
             for f in 0..fc {
                 if data[fo + f * 4..fo + f * 4 + 3]
@@ -364,36 +370,17 @@ impl<'a> AssetBank<'a> {
             0
         }
     }
-    /// Stored vertices are `i8` in units of `1 << shift` (0..=MAX_MESH_SHIFT).
+    /// One vertex of a mesh, in world units.
     #[inline(always)]
-    pub fn shift(&self, id: u8) -> u8 {
-        if id < MODEL_COUNT {
-            // SAFETY: validated banks contain all MODEL_COUNT descriptors.
-            unsafe { *self.data.get_unchecked(22 + id as usize * 8) }
-        } else {
-            0
-        }
-    }
-    /// The stored `i8` x, y, z bytes of one vertex, before the mesh shift.
-    #[inline(always)]
-    pub fn vertex_bytes(&self, id: u8, index: u8) -> [i8; 3] {
+    pub fn vertex(&self, id: u8, index: u8) -> Vec3 {
         if index >= self.vertex_count(id) {
-            return [0; 3];
+            return Vec3::ZERO;
         }
-        // SAFETY: the count guard proves a valid mesh and vertex; validation
-        // proves that its directory offset and complete three-byte record fit.
-        unsafe {
-            let d = 16 + id as usize * 8;
-            let p =
-                u16::from_le_bytes([*self.data.get_unchecked(d), *self.data.get_unchecked(d + 1)])
-                    as usize
-                    + index as usize * VERTEX_BYTES;
-            [
-                *self.data.get_unchecked(p) as i8,
-                *self.data.get_unchecked(p + 1) as i8,
-                *self.data.get_unchecked(p + 2) as i8,
-            ]
-        }
+        let d = 16 + id as usize * 8;
+        // Validation proves the directory offset and every complete record fit.
+        let p = u16::from_le_bytes([self.data[d], self.data[d + 1]]) as usize + index as usize * VERTEX_BYTES;
+        let f = |at: usize| f32::from_le_bytes([self.data[at], self.data[at + 1], self.data[at + 2], self.data[at + 3]]);
+        Vec3::new(f(p), f(p + 4), f(p + 8))
     }
     /// Address of the first enemy descriptor (kernel input: `ENEMY_SPEC_SIZE`
     /// bytes per kind, kinds `1..=enemy_count()`).
@@ -425,13 +412,6 @@ impl<'a> AssetBank<'a> {
                     as usize;
             self.data.as_ptr().add(p)
         }
-    }
-    /// One vertex in model units: the stored bytes scaled by the mesh shift.
-    #[inline(always)]
-    pub fn vertex(&self, id: u8, index: u8) -> Vec3 {
-        let [x, y, z] = self.vertex_bytes(id, index);
-        let unit = (1u32 << self.shift(id)) as f32;
-        Vec3::new(x as f32 * unit, y as f32 * unit, z as f32 * unit)
     }
     #[inline(always)]
     pub fn face(&self, id: u8, index: u8) -> ([u8; 3], u8) {

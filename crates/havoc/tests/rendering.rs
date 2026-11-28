@@ -255,20 +255,22 @@ fn cached_mesh_transforms_match_direct_reference_emissions() {
     }
     for vertex_count in [4u8, 40] {
         let mut bytes = baked_assets::model_bank(0);
-        let face_offset = MODEL_DATA_OFFSET + vertex_count as usize * 3;
+        let face_offset = MODEL_DATA_OFFSET + vertex_count as usize * havoc::assets::VERTEX_BYTES;
         for id in 0..MODEL_COUNT as usize {
             let at = 16 + id * 8;
             bytes[at..at + 2].copy_from_slice(&(MODEL_DATA_OFFSET as u16).to_le_bytes());
             bytes[at + 2] = vertex_count;
             bytes[at + 3] = 2;
             bytes[at + 4..at + 6].copy_from_slice(&(face_offset as u16).to_le_bytes());
-            bytes[at + 6] = 1;
+            bytes[at + 6] = 0;
             bytes[at + 7] = 0;
         }
         for i in 0..vertex_count as usize {
             let point = [i as i8 * 3 - 20, i as i8 - 15, 12 - i as i8];
+            // Stored at twice the authored size (the old mesh shift of one).
             for axis in 0..3 {
-                bytes[MODEL_DATA_OFFSET + i * 3 + axis] = point[axis] as u8;
+                let at = MODEL_DATA_OFFSET + i * havoc::assets::VERTEX_BYTES + axis * 4;
+                bytes[at..at + 4].copy_from_slice(&(f32::from(point[axis]) * 2.0).to_le_bytes());
             }
         }
         bytes[face_offset..face_offset + 8].copy_from_slice(&[

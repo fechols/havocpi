@@ -1,5 +1,5 @@
 use havoc::{
-    assets::{AssetBank, MAX_MESH_SHIFT, MODEL_COUNT, MODEL_DATA_OFFSET},
+    assets::{AssetBank, MODEL_COUNT, MODEL_DATA_OFFSET, VERTEX_BYTES},
     emit_mesh, math, GeometrySink, Vec3,
 };
 
@@ -16,23 +16,25 @@ impl GeometrySink for Capture {
     }
 }
 
-/// A bank whose nine meshes share the stored vertices and shift, with two
-/// faces: (0, 1, 2) and (2, last, 0). Descriptor byte seven stays reserved.
-fn bank_bytes(points: &[[i8; 3]], shift: u8) -> Vec<u8> {
+/// A bank whose nine meshes share the stored vertices, scaled by `scale`, with
+/// two faces: (0, 1, 2) and (2, last, 0). Descriptor bytes six and seven stay
+/// reserved.
+fn bank_bytes(points: &[[i8; 3]], scale: f32) -> Vec<u8> {
     let mut bytes = baked_assets::model_bank(0).to_vec();
-    let faces = MODEL_DATA_OFFSET + points.len() * 3;
+    let faces = MODEL_DATA_OFFSET + points.len() * VERTEX_BYTES;
     for id in 0..MODEL_COUNT as usize {
         let at = 16 + id * 8;
         bytes[at..at + 2].copy_from_slice(&(MODEL_DATA_OFFSET as u16).to_le_bytes());
         bytes[at + 2] = points.len() as u8;
         bytes[at + 3] = 2;
         bytes[at + 4..at + 6].copy_from_slice(&(faces as u16).to_le_bytes());
-        bytes[at + 6] = shift;
+        bytes[at + 6] = 0;
         bytes[at + 7] = 0;
     }
     for (index, point) in points.iter().enumerate() {
         for (axis, value) in point.iter().enumerate() {
-            bytes[MODEL_DATA_OFFSET + index * 3 + axis] = *value as u8;
+            let at = MODEL_DATA_OFFSET + index * VERTEX_BYTES + axis * 4;
+            bytes[at..at + 4].copy_from_slice(&(f32::from(*value) * scale).to_le_bytes());
         }
     }
     bytes[faces..faces + 8].copy_from_slice(&[0, 1, 2, 5, 2, points.len() as u8 - 1, 0, 7]);
@@ -75,8 +77,8 @@ fn test_points(count: usize) -> Vec<[i8; 3]> {
 fn matrix_mesh_rotation_matches_the_direct_reference_for_every_vertex_count() {
     for vertices in [4, 32, 40, 128] {
         let points = test_points(vertices);
-        for shift in [0, 1, MAX_MESH_SHIFT] {
-            let bytes = bank_bytes(&points, shift);
+        for scale in [1.0, 2.0, 8.0, 0.37] {
+            let bytes = bank_bytes(&points, scale);
             let bank = AssetBank::new(&bytes).unwrap();
             let position = Vec3::new(80.0, -70.0, 900.0);
             for angle in (0..=255).step_by(5) {
@@ -101,11 +103,11 @@ fn matrix_mesh_rotation_matches_the_direct_reference_for_every_vertex_count() {
 #[test]
 fn identity_rotation_reproduces_stored_coordinates_and_adds_translation_exactly() {
     let points = [[-128i8, 127, -1], [127, -128, 0], [-1, 1, 1], [0, 0, -1]];
-    for shift in 0..=MAX_MESH_SHIFT {
-        let bytes = bank_bytes(&points, shift);
+    for shift in 0..=3 {
+        let bytes = bank_bytes(&points, f32::from(1u16 << shift));
         let bank = AssetBank::new(&bytes).unwrap();
         // With no rotation the matrix is the identity, so every stored
-        // coordinate comes back exactly scaled by the mesh shift.
+        // coordinate comes back exactly.
         let identity = math::RotationMatrix::new(0.0, 0.0, 0.0);
         assert_eq!(identity.m, math::RotationMatrix::IDENTITY.m);
         let unit = f32::from(1u16 << shift);

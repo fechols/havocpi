@@ -61,11 +61,11 @@ fn planar_bank(backface_copies: u8) -> [u8; assets::MODEL_SIZE] {
         bytes[at + 6] = 8;
     }
     let vertices = [
-        [-24i8, -16, 0],
-        [-24, 16, 0],
-        [24, 16, 0],
-        [24, -16, 0],
-        [0, 0, 0],
+        [-24.0f32, -16.0, 0.0],
+        [-24.0, 16.0, 0.0],
+        [24.0, 16.0, 0.0],
+        [24.0, -16.0, 0.0],
+        [0.0, 0.0, 0.0],
     ];
     let start = assets::MODEL_DATA_OFFSET;
     let faces = start + vertices.len() * assets::VERTEX_BYTES;
@@ -78,7 +78,8 @@ fn planar_bank(backface_copies: u8) -> [u8; assets::MODEL_SIZE] {
     }
     for (index, vertex) in vertices.iter().enumerate() {
         for (axis, &value) in vertex.iter().enumerate() {
-            bytes[start + index * 3 + axis] = value as u8;
+            let at = start + index * assets::VERTEX_BYTES + axis * 4;
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
     }
     for index in 0..4 + backface_copies as usize {

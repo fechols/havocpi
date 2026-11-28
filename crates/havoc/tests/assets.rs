@@ -60,7 +60,7 @@ fn malformed_mesh_ranges_indices_and_colors_are_rejected() {
         AssetBank::new(&good[..COMMON_SIZE - 1]),
         Err(AssetError::Size)
     ));
-    for (offset, value) in [(16, 0u16), (16, 0xfffe), (20, 0xffff), (20, 2048)] {
+    for (offset, value) in [(16, 0u16), (16, 0xfffe), (20, 0xffff), (20, MODEL_SIZE as u16)] {
         let mut bad = good;
         put16(&mut bad, offset, value);
         assert!(AssetBank::new(&bad).is_err(), "bad offset {offset}={value}");
@@ -363,7 +363,7 @@ fn completed_enemy_surfaces_keep_ground_bases_and_original_vertex_bounds() {
     }
     for level in 0..12 {
         let bytes = baked_assets::model_bank(level);
-        assert_eq!(bytes.len(), 2048);
+        assert_eq!(bytes.len(), MODEL_SIZE);
         let bank = AssetBank::new(&bytes).unwrap();
         let (min, max) = match level {
             3 => ([-190, -48, -164], [190, 60, 130]),
@@ -401,7 +401,6 @@ fn child_guardian_mesh_reuses_an_unspawned_slot_and_preserves_its_open_aperture(
     let bytes = baked_assets::model_bank(17);
     let bank = AssetBank::new(&bytes).unwrap();
     assert_eq!((bank.vertex_count(CRYSTAL), bank.face_count(CRYSTAL)), (16, 32));
-    assert_eq!(bank.shift(CRYSTAL), 0);
     assert_eq!(bank.shadow_spec(CRYSTAL), ShadowSpec::default());
     let segment_bytes = baked_assets::segment_bank(17);
     let segment = Segment::new(&segment_bytes).unwrap();
@@ -425,7 +424,7 @@ fn child_guardian_mesh_reuses_an_unspawned_slot_and_preserves_its_open_aperture(
 }
 
 #[test]
-fn every_quantized_model_has_outward_solids_and_explicit_thin_panel_backs() {
+fn every_baked_model_has_outward_solids_and_explicit_thin_panel_backs() {
     use std::collections::BTreeMap;
 
     for level in 0..SEGMENT_COUNT {
@@ -453,7 +452,7 @@ fn every_quantized_model_has_outward_solids_and_explicit_thin_panel_backs() {
                         ab[0] * ac[1] - ab[1] * ac[0],
                     ],
                     [0; 3],
-                    "stage {level}, mesh {mesh}, face {index} collapsed when quantized"
+                    "stage {level}, mesh {mesh}, face {index} collapsed when baked"
                 );
                 let reverse = [indices[0], indices[2], indices[1]];
                 if let Some(back) = (index + 1..faces.len()).find(|&other| {
@@ -565,8 +564,8 @@ fn sma6_banks_reserve_shadow_tail_and_reject_old_culling_contracts() {
 }
 
 #[test]
-fn shadow_descriptors_cover_scaled_quantized_mesh_bounds_in_every_bank() {
-    assert_eq!(SHADOW_SPECS_OFFSET, 1920);
+fn shadow_descriptors_cover_scaled_mesh_bounds_in_every_bank() {
+    assert_eq!(SHADOW_SPECS_OFFSET, MODEL_SIZE - 128);
     assert_eq!(SHADOW_SPEC_SIZE, 12);
     for level in 0..SEGMENT_COUNT {
         let bytes = baked_assets::model_bank(level);
@@ -594,22 +593,16 @@ fn shadow_descriptors_cover_scaled_quantized_mesh_bounds_in_every_bank() {
                 .map(|v| bank.vertex(id, v))
                 .collect();
             for (center, half, values) in [
-                (
-                    shape.offset_x,
-                    shape.half_x,
-                    points.iter().map(|p| p.x as i16).collect::<Vec<_>>(),
-                ),
-                (
-                    shape.offset_z,
-                    shape.half_z,
-                    points.iter().map(|p| p.z as i16).collect::<Vec<_>>(),
-                ),
+                (shape.offset_x, shape.half_x, points.iter().map(|p| p.x).collect::<Vec<_>>()),
+                (shape.offset_z, shape.half_z, points.iter().map(|p| p.z).collect::<Vec<_>>()),
             ] {
-                let min = *values.iter().min().unwrap();
-                let max = *values.iter().max().unwrap();
-                assert!(half > 0);
-                assert!(center - half as i16 <= min && center + half as i16 >= max);
-                assert!((half * 2) as i16 - (max - min) <= 1, "tight baked extent");
+                // Whole-unit descriptors covering the exact (fractional) extent.
+                let min = values.iter().copied().fold(f32::MAX, f32::min);
+                let max = values.iter().copied().fold(f32::MIN, f32::max);
+                let (center, half) = (f32::from(center), f32::from(half));
+                assert!(half > 0.0);
+                assert!(center - half <= min && center + half >= max);
+                assert!(half * 2.0 - (max - min) <= 2.0, "tight baked extent");
             }
         }
         assert!(
@@ -897,11 +890,11 @@ fn eighteen_stage_profiles_cover_terrestrial_and_orbital_campaign_with_contiguou
     assert!(COMMON_OFFSET + COMMON_SIZE as u32 <= SEGMENTS_OFFSET);
     assert_eq!(
         SEGMENTS_OFFSET + SEGMENT_SIZE as u32 * SEGMENT_COUNT as u32,
-        0xb000
+        0xc000
     );
     assert_eq!(
         MODEL_BANKS_OFFSET + MODEL_SIZE as u32 * SEGMENT_COUNT as u32,
-        0x14000
+        0x1e000
     );
     assert_eq!(MODEL_BANKS_OFFSET, SEGMENTS_OFFSET + SEGMENT_SIZE as u32 * SEGMENT_COUNT as u32);
     assert_eq!(DIGITAL_MUSIC_OFFSET, 0x80000);
@@ -1156,8 +1149,10 @@ fn dreadnought_blue_hull_preserves_its_size_and_clearance_above_the_gray_deck() 
             max[axis] = max[axis].max(value);
         }
     }
-    assert_eq!(min, [-332, -52, -440]);
-    assert_eq!(max, [332, 120, 412]);
+    // The authored hull at the boss scale, exactly (no longer rounded to
+    // the old 8-bit vertex grid).
+    assert_eq!(min, [-330, -50, -440]);
+    assert_eq!(max, [330, 120, 410]);
 
     // The four closed boxes are the main hull, bridge, and two nacelles.
     // Check each large hull component so a blue bridge alone cannot satisfy
