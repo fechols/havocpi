@@ -114,11 +114,19 @@ fn advance_clock(clock: f32, step: f32, grid: f64) -> f32 {
     if f64::from((sum - on_grid).abs()) <= 1e-2 * grid { on_grid } else { sum }
 }
 
-/// Wrap the animation clock after a whole number of ticks close to
-/// `CLOCK_PERIOD`, so it stays on its tick grid.
+/// The animation clock's actual period at a tick of `grid` beats: the whole
+/// number of ticks closest below `CLOCK_PERIOD` (all of it at 50 Hz, 65535.83
+/// beats at 120 Hz). Everything that takes the clock modulo uses this.
+#[inline(always)]
+fn clock_period(grid: f64) -> f32 {
+    ((f64::from(CLOCK_PERIOD) / grid).floor() * grid) as f32
+}
+
+/// Wrap the animation clock after `clock_period`, so it stays on its tick
+/// grid.
 #[inline(always)]
 fn wrap_clock(clock: f32, grid: f64) -> f32 {
-    let period = ((f64::from(CLOCK_PERIOD) / grid).floor() * grid) as f32;
+    let period = clock_period(grid);
     if clock >= period { advance_clock(clock, -period, grid) } else { clock }
 }
 
@@ -1070,7 +1078,9 @@ impl Game {
     pub fn simulation_profile(&self) -> u8 {
         if self.mode == Mode::Playing
             || (self.mode == Mode::Attract
-                && self.menu_ticks < ATTRACT_TICKS - self.dt
+                // Another whole tick fits before the hand-over (with the
+                // tolerance `tick_nonplaying` uses to make it).
+                && self.menu_ticks + self.dt < ATTRACT_TICKS - 1e-3
                 && !self.menu_activity
                 && self.controls.bits == 0)
         {
@@ -1100,7 +1110,7 @@ impl Game {
     /// combat timing: the animation clock plus boosted travel.
     #[inline(always)]
     pub fn travel_time(&self) -> f32 {
-        (self.ticks + self.extra_travel_ticks) % CLOCK_PERIOD
+        (self.ticks + self.extra_travel_ticks) % self.clock_period()
     }
     /// The scene camera's height.
     #[inline(always)]
@@ -1138,6 +1148,11 @@ impl Game {
     #[inline(always)]
     fn grid(&self) -> f64 {
         50.0 / f64::from(self.hz)
+    }
+    /// The animation clock's period at this tick rate (see `clock_period`).
+    #[inline(always)]
+    pub(crate) fn clock_period(&self) -> f32 {
+        clock_period(self.grid())
     }
     /// A timer (beats) counted down by one tick: it stays on the tick grid
     /// and lands on zero within a thousandth of a beat.
@@ -1516,7 +1531,7 @@ impl Game {
     #[inline(never)]
     pub fn prepare_damage_feedback_frame(&mut self) {
         let elapsed = (self.ticks - self.damage_feedback_tick)
-            .rem_euclid(CLOCK_PERIOD)
+            .rem_euclid(self.clock_period())
             .min(ENEMY_HIT_FLASH_TICKS);
         self.damage_feedback_tick = self.ticks;
         for flash in &mut self.actor_hit_flash_ticks {
@@ -3111,7 +3126,7 @@ impl Game {
     #[inline(never)]
     fn ship_exhaust(&self, ship: &Ship) -> u16 {
         let phase = if self.mode == Mode::Victory {
-            (self.ticks - self.menu_ticks).rem_euclid(CLOCK_PERIOD)
+            (self.ticks - self.menu_ticks).rem_euclid(self.clock_period())
         } else {
             self.ticks
         } as u16;

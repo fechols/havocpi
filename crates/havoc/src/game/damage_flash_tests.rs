@@ -31,7 +31,7 @@ fn shoot(game: &mut Game, bank: &AssetBank<'_>, pos: Vec3, kind: u8, damage: u8)
 }
 
 fn next_feedback_frame(game: &mut Game, elapsed_ticks: f32) {
-    game.ticks = (game.ticks + elapsed_ticks) % CLOCK_PERIOD;
+    game.ticks = (game.ticks + elapsed_ticks) % game.clock_period();
     game.prepare_damage_feedback_frame();
 }
 
@@ -391,7 +391,7 @@ fn simulation_catch_up_cannot_skip_white_or_normal_frames() {
 #[test]
 fn feedback_clock_handles_tick_wrap_and_stays_still_during_pause() {
     let mut game = running_at(0);
-    game.ticks = CLOCK_PERIOD - 5.0;
+    game.ticks = game.clock_period() - 5.0;
     game.prepare_damage_feedback_frame();
     game.actor_hit_flash_ticks[0] = 21.0;
     game.bosses[0].flash = 21.0;

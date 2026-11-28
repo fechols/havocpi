@@ -201,8 +201,8 @@ fn boosted_relative_motion_keeps_enemy_age_and_effect_lifetimes_in_real_ticks() 
 fn gauge_exhaust_and_travel_clock_follow_phase_and_wrap_safely() {
     let mut game = running(12);
     assert_eq!(game.hud().boost, 255);
-    game.ticks = CLOCK_PERIOD - 1.0;
-    game.extra_travel_ticks = CLOCK_PERIOD - 1.0;
+    game.ticks = game.clock_period() - 1.0;
+    game.extra_travel_ticks = game.clock_period() - 1.0;
     step(&mut game, BOOST);
     assert_eq!(game.travel_time(), 0.0);
     assert_eq!(game.hud().boost, 255);

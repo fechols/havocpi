@@ -651,3 +651,50 @@ fn the_50_hz_game_counts_whole_beats() {
 }
 
 
+
+/// The attract tour shows each scene for fifteen seconds, to the tick.
+#[test]
+fn the_attract_tour_hands_over_on_the_same_tick() {
+    for hz in RATES {
+        let mut run = Run::new(hz, 0, false);
+        run.game.reset_scene(Mode::Attract, 0, 0.0);
+        let mut ticks = 0;
+        while run.game.stage_id == 0 {
+            run.step(0, false);
+            ticks += 1;
+            assert!(ticks <= hz * 20, "no hand-over at {hz} Hz");
+        }
+        assert_eq!(run.game.mode, Mode::Attract);
+        assert_eq!(ticks, 15 * hz, "the first scene's length at {hz} Hz");
+    }
+}
+
+/// The animation clock wraps after a whole number of ticks, and everything
+/// reading it modulo uses that period, so the dust clock and the hit flash
+/// move one tick per tick across the wrap.
+#[test]
+fn the_clock_wraps_without_a_jump() {
+    for hz in RATES {
+        let dt = 50.0 / hz as f32;
+        let mut run = Run::new(hz, 12, false);
+        let period = run.game.clock_period();
+        // Two ticks before the wrap, with boosted travel banked, so the dust
+        // clock's sum is past both the period and 65536.
+        run.game.ticks = period - 2.0 * dt;
+        run.game.extra_travel_ticks = 1000.0;
+        run.game.prepare_damage_feedback_frame();
+        run.game.actor_hit_flash_ticks[0] = 9.0;
+        let mut travel = run.game.travel_time();
+        for tick in 0..4 {
+            let flash = run.game.actor_hit_flash_ticks[0];
+            run.step(0, true);
+            run.game.prepare_damage_feedback_frame();
+            crate::assert_near!(run.game.actor_hit_flash_ticks[0], flash - dt, 1e-2,
+                "the hit flash at tick {tick} at {hz} Hz");
+            let moved = (run.game.travel_time() - travel).rem_euclid(period);
+            crate::assert_near!(moved, dt, 1e-2, "the dust clock at tick {tick} at {hz} Hz");
+            travel = run.game.travel_time();
+        }
+        assert!(run.game.ticks < 4.0 * dt, "the clock wrapped at {hz} Hz: {}", run.game.ticks);
+    }
+}
