@@ -101,13 +101,14 @@ impl Monitor {
         [self.display_aspect.map_or(scan[0] as f32 * self.line_pitch_mm, |a| height * a), height]
     }
 
-    /// A 1084-class 14" home-computer monitor showing H.A.V.O.C.'s PAL raster: 272 visible lines on a
-    /// 4:3 picture about 190 mm high, a coarser 0.42 mm dot-trio mask, and the softer video of a C64.
+    /// A 1084-class 14" home-computer monitor showing H.A.V.O.C.'s picture: 360 lines of square pixels on
+    /// a picture about 190 mm high and as wide as the mode makes it, a coarser 0.42 mm dot-trio mask,
+    /// and the softer video of a home computer.
     pub fn havoc() -> Monitor {
         Monitor {
-            line_pitch_mm: 0.70,
-            display_aspect: Some(4.0 / 3.0),
-            spot_fwhm_mm: 0.52,
+            line_pitch_mm: 0.53,
+            display_aspect: None,
+            spot_fwhm_mm: 0.40,
             amp_sigma_px: 0.6,
             mask_pitch_mm: [0.36, 0.42],
             mask_dot_mm: 0.11,
@@ -490,9 +491,9 @@ mod tests {
         assert_eq!(m.picture_mm([720, 540]), [270.0, 202.5], "4:3 at 540 lines");
         assert_eq!(m.picture_mm([960, 540]), [360.0, 202.5], "16:9");
         let h = Monitor::havoc();
-        let mm = h.picture_mm([384, 272]);
-        assert!((mm[1] - 190.4).abs() < 1e-3 && (mm[0] / mm[1] - 4.0 / 3.0).abs() < 1e-6, "H.A.V.O.C.'s picture is 4:3 whatever its dot clock: {mm:?}");
-        assert!(!wide_video_path(&globals(&h, [0.0; 2], [1440.0, 1080.0], [384, 272], 2, [384, 1080], [96, 68], Timing { host_dt_s: 1.0 / 60.0, virtual_dt_s: 0.02, new_frame: true }, Output::Sdr)), "the C64's softer video still fits the short kernel");
+        let mm = h.picture_mm([640, 360]);
+        assert!((mm[1] - 190.8).abs() < 1e-3 && (mm[0] / mm[1] - 16.0 / 9.0).abs() < 1e-6, "H.A.V.O.C.'s picture is as wide as its mode, in square pixels: {mm:?}");
+        assert!(!wide_video_path(&globals(&h, [0.0; 2], [1920.0, 1080.0], [640, 360], 1, [640, 1080], [160, 90], Timing { host_dt_s: 1.0 / 60.0, virtual_dt_s: 1.0 / 60.0, new_frame: true }, Output::Sdr)), "its softer video still fits the short kernel");
         let t = Timing { host_dt_s: 1.0 / 60.0, virtual_dt_s: 1.0 / 60.0, new_frame: true };
         let narrow = globals(&m, [0.0, 0.0], [1440.0, 1080.0], [720, 540], 2, [1440, 1080], [360, 270], t, Output::Sdr);
         let wide = globals(&m, [0.0, 0.0], [2580.0, 1080.0], [1290, 540], 2, [2580, 1080], [645, 270], t, Output::Sdr);

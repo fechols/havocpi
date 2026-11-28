@@ -29,7 +29,32 @@ pub const MAX_WIDE540: u16 = 1024;
 /// The game's default mode: 4:3, 360 x 540 image pixels scanned out as 720 x 540.
 pub const DEFAULT_MODE: Mode = Mode::wide540(MIN_WIDE540);
 
+/// Visible lines of the wide360 family.
+pub const WIDE360_LINES: u16 = 360;
+/// Widths of the wide360 family, in steps of `WIDE360_STEP`: 4:3 (480) up to 12:5 (864).
+pub const MIN_WIDE360: u16 = 480;
+pub const MAX_WIDE360: u16 = 864;
+pub const WIDE360_STEP: u16 = 8;
+
 impl Mode {
+    /// H.A.V.O.C.'s 360-line family: `width` x 360 square pixels (the image and the overlay alike) at
+    /// exactly 60 Hz, on a third of 1080p60's raster (375 total lines, 22.5 kHz).
+    pub const fn wide360(width: u16) -> Mode {
+        assert!(width >= MIN_WIDE360 && width <= MAX_WIDE360, "a wide360 width is 480..=864");
+        let total_width = width as u32 + 96;
+        Mode { width, height: WIDE360_LINES, pixel_aspect: 1, overlay_width: width, total_width: total_width as u16, total_lines: 375, scan_clock_hz: total_width * 375 * 60, interlaced: false }
+    }
+
+    /// The wide360 mode nearest the shape of a `pixel_w` x `pixel_h` window: width 360 w / h rounded to
+    /// a `WIDE360_STEP`, clamped to the family.
+    pub const fn fit360(pixel_w: u32, pixel_h: u32) -> Mode {
+        let h = if pixel_h == 0 { 1 } else { pixel_h as u64 };
+        let step = WIDE360_STEP as u64;
+        let w = (WIDE360_LINES as u64 * pixel_w as u64 * 2 + h * step) / (2 * h * step) * step;
+        let w = if w < MIN_WIDE360 as u64 { MIN_WIDE360 } else if w > MAX_WIDE360 as u64 { MAX_WIDE360 } else { w as u16 };
+        Mode::wide360(w)
+    }
+
     /// The old VGA-timed mode, 320 x 480 wide pixels scanned out as 640 x 480 at 60.00 Hz (800 x 525
     /// total, 31.5 kHz). Kept as a card mode: the card's semantic tests and fuzzers are pinned in it.
     pub const VGA_WIDE: Mode = Mode {

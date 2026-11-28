@@ -80,8 +80,8 @@ fn assets_dir() -> Option<PathBuf> {
 
 /// The window's size in desktop points for a usable area of `usable` points.
 fn window_size(usable: (u32, u32)) -> (u32, u32) {
-    let height = ((usable.1 as f32 * FIT) as u32).min((usable.0 as f32 * FIT * 0.75) as u32).max(272);
-    (height * 4 / 3, height)
+    let height = ((usable.1 as f32 * FIT) as u32).min((usable.0 as f32 * FIT * 9.0 / 16.0) as u32).max(360);
+    (height * 16 / 9, height)
 }
 
 /// The recording the game asks for: the menu's choice, or the scene's.
@@ -101,11 +101,18 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         builder.fullscreen();
     }
     let mut window = builder.build().map_err(|e| e.to_string())?;
+    if options.fullscreen {
+        set_mode_from_env(&video, &mut window);
+    }
     let extensions = window.vulkan_instance_extensions().map_err(|e| e.to_string())?;
     let tier = options.crt.or_else(|| std::env::var("HAVOC_CRT").ok().and_then(|v| tier_named(&v))).unwrap_or(Tier::Monitor);
     // HAVOC_VSYNC=0 presents without waiting for the display, to measure the renderer.
     let present_mode = if std::env::var("HAVOC_VSYNC").is_ok_and(|v| v == "0") { shara_crt::PresentMode::Mailbox } else { shara_crt::PresentMode::Fifo };
     let mut config = CrtConfig { device_filter: shara_crt::device_filter_from_env(), tier, present_mode, monitor: Monitor::havoc(), monitor_rt: MonitorRt::havoc(), ..CrtConfig::default() };
+    // HAVOC_LEAN: the monitor's cheaper passes (lean, or clean, converged, two, merged between commas).
+    if let Ok(list) = std::env::var("HAVOC_LEAN") {
+        config.lean = shara_crt::Lean::parse(&list)?;
+    }
     if let Some(strength) = std::env::var("HAVOC_MASK").ok().and_then(|s| s.parse().ok()) {
         config.monitor.mask_strength = Some(strength);
     }
@@ -139,7 +146,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     };
     let mut inputs = Inputs::new(&sdl)?;
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
-    let mut painter = Painter::new();
+    let (pixel_w, pixel_h) = window.size_in_pixels();
+    let mut painter = Painter::new(pixel_w, pixel_h);
     let mut game = match options.stage {
         Some(stage) => Game::preview_at(stage, 0),
         None => Game::new(),
@@ -208,6 +216,9 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                 Event::Window { win_event: WindowEvent::PixelSizeChanged(w, h), .. } => {
                     println!("window: {w}x{h} pixels");
                     presenter.resize((w.max(1) as u32, h.max(1) as u32));
+                    // The picture takes the window's shape.
+                    painter.set_window(w.max(1) as u32, h.max(1) as u32);
+                    dirty = true;
                 }
                 ref other => inputs.handle(other),
             }
@@ -274,7 +285,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                 audio.play(wanted_track(&game));
             }
 
-            let o = draw::Options { paused, fps_tenths: show_fps.then_some((fps * 10.0) as u16), serial: (now_ms / BLINK_MS) as u16, shake: bomb.sample() };
+            let o = draw::Options { paused, fps_tenths: show_fps.then_some((fps * 10.0) as u16), serial: (now_ms / BLINK_MS) as u16, shake: bomb.sample(), time_ms: now_ms as u32 };
             dirty |= drawn != Some(o);
             if dirty && owed.is_none() {
                 game.prepare_damage_feedback_frame();
@@ -356,6 +367,37 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
 }
 
 /// Borderless fullscreen on the window's display (SDL3's desktop mode: no video mode change), or back.
+/// The display's mode when fullscreen: `HAVOC_MODE=WxH` switches it to that mode, at the refresh rate
+/// nearest 60 Hz, for the game alone; `HAVOC_MODE=native` leaves it alone. Unset, a console without a
+/// desktop (SDL's kmsdrm, as on the Raspberry Pi 5) is switched to 1920x1080: a 4K display scales the
+/// picture up, and the GPU draws the monitor on a quarter of the pixels. (Chopper 2's.)
+fn set_mode_from_env(video: &sdl3::VideoSubsystem, window: &mut sdl3::video::Window) {
+    let want = match std::env::var("HAVOC_MODE") {
+        Ok(want) if want == "native" => return,
+        Ok(want) => want,
+        Err(_) if video.current_video_driver() == "kmsdrm" => "1920x1080".to_string(),
+        Err(_) => return,
+    };
+    let Some((w, h)) = want.split_once('x').and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?))) else {
+        eprintln!("HAVOC_MODE={want}: expected WIDTHxHEIGHT");
+        return;
+    };
+    let display = window.get_display().or_else(|_| video.get_primary_display());
+    let modes = display.and_then(|d| d.get_fullscreen_modes()).unwrap_or_default();
+    let best = modes.into_iter().filter(|m| m.w == w && m.h == h).min_by(|a, b| (a.refresh_rate - 60.0).abs().total_cmp(&(b.refresh_rate - 60.0).abs()));
+    match best {
+        Some(mode) => {
+            let hz = mode.refresh_rate;
+            if let Err(e) = window.set_display_mode(mode) {
+                eprintln!("HAVOC_MODE={want}: {e}");
+            }
+            window.sync();
+            println!("display mode {w}x{h} at {hz:.2} Hz");
+        }
+        None => eprintln!("HAVOC_MODE={want}: the display has no such mode"),
+    }
+}
+
 fn toggle_fullscreen(window: &mut sdl3::video::Window) {
     let on = window.fullscreen_state() == sdl3::video::FullscreenType::Off;
     if let Err(e) = window.set_fullscreen(on) {
@@ -382,10 +424,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_window_opens_4_3_inside_the_desktop() {
-        assert_eq!(window_size((1920, 1032)), (1169, 877));
-        assert_eq!(window_size((1000, 2000)), (849, 637), "a tall desktop is limited by its width");
-        assert_eq!(window_size((320, 200)), (362, 272), "never smaller than the scan-out's lines");
+    fn the_window_opens_16_9_inside_the_desktop() {
+        assert_eq!(window_size((1920, 1032)), (1559, 877));
+        assert_eq!(window_size((1000, 2000)), (849, 478), "a tall desktop is limited by its width");
+        assert_eq!(window_size((320, 200)), (640, 360), "never smaller than the picture's lines");
     }
 
     #[test]

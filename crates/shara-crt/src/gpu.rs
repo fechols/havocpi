@@ -1725,6 +1725,7 @@ impl Gpu {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+
         // SAFETY: every handle was created by this instance/device and is destroyed exactly once after
         // the device is idle.
         unsafe {

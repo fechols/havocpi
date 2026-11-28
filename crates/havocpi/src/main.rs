@@ -17,7 +17,8 @@ frame rate, M the soundtrack player (title; , and . change the song); F1 CRT (mo
 F2 shadow mask, F3 curvature, F11 fullscreen, Esc quits. Gamepad: stick or D-pad, A fires, B/X/RB/RT boost, Start pauses.
 
 Environment: HAVOC_ASSETS (the directory holding music/), HAVOC_CRT=monitor|classic|off
-(where --crt is not given), HAVOC_VSYNC=0, HAVOC_MASK=<0..1>.";
+(where --crt is not given), HAVOC_MODE=WxH or native (the display's mode when
+fullscreen; a console without a desktop takes 1920x1080), HAVOC_VSYNC=0, HAVOC_MASK=<0..1>.";
 
 fn options() -> Result<Option<app::Options>, String> {
     let mut o = app::Options::default();

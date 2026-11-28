@@ -119,7 +119,59 @@ fn project_cached(cache: &mut [Entry; 64], point: Vec3) -> (i16, i16) {
 #[cfg(not(target_arch = "mos"))]
 #[inline(never)]
 fn project_uncached(point: Vec3) -> (i16, i16) {
+    #[cfg(any(test, feature = "host-tools"))]
+    if let Some(view) = viewport() {
+        return view.project(point);
+    }
     project_reference(point)
+}
+
+/// A picture other than the C64's 160 x 200, for hosts that draw the game's triangles themselves: its
+/// size in pixels, its centre, and the pixels a unit of x/z and of y/z cover (in 256ths). The C64's own
+/// picture is `x' = 80 + 80 x/z`, `y' = 100 - 133 y/z`.
+#[cfg(any(test, feature = "host-tools"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Viewport {
+    pub width: i16,
+    pub height: i16,
+    pub centre: (i16, i16),
+    pub scale: (i32, i32),
+}
+
+#[cfg(any(test, feature = "host-tools"))]
+impl Viewport {
+    /// As `project_reference` rounds: x toward the left, y toward the top.
+    pub fn project(&self, point: Vec3) -> (i16, i16) {
+        let z = point.z as u16 as i64;
+        if z == 0 {
+            return self.centre;
+        }
+        let x = (point.x as i64 * self.scale.0 as i64).div_euclid(z * 256);
+        let y = (-(point.y as i64) * self.scale.1 as i64).div_euclid(z * 256);
+        ((self.centre.0 as i64 + x).clamp(-8191, 8191) as i16, (self.centre.1 as i64 + y).clamp(-8191, 8191) as i16)
+    }
+}
+
+#[cfg(any(test, feature = "host-tools"))]
+std::thread_local! {
+    static VIEWPORT: core::cell::Cell<Option<Viewport>> = const { core::cell::Cell::new(None) };
+}
+
+/// The picture this thread projects into: `None` (as every thread starts) is the C64's.
+#[cfg(any(test, feature = "host-tools"))]
+pub fn set_viewport(view: Option<Viewport>) { VIEWPORT.with(|v| v.set(view)); }
+
+#[cfg(any(test, feature = "host-tools"))]
+pub fn viewport() -> Option<Viewport> { VIEWPORT.with(|v| v.get()) }
+
+/// The picture's size in pixels: where triangles are culled.
+#[cfg(not(target_arch = "mos"))]
+pub(crate) fn picture_size() -> (i16, i16) {
+    #[cfg(any(test, feature = "host-tools"))]
+    if let Some(view) = viewport() {
+        return (view.width, view.height);
+    }
+    (crate::render::WIDTH as i16, crate::render::HEIGHT as i16)
 }
 
 /// The projection arithmetic itself; the native build runs it in assembly.

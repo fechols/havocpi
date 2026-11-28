@@ -677,6 +677,22 @@ impl Renderer {
     /// Host captures use the same prepared-edge predicate without consuming
     /// commands; native rendering performs this during its existing preparation.
     #[cfg(not(target_arch = "mos"))]
+    /// Whether one of the player's own triangles covers the pixel (x, y), in a picture of any size (the
+    /// probe below is the C64's, for its 160 x 200).
+    #[cfg(not(target_arch = "mos"))]
+    pub fn player_covers(&self, x: i16, y: i16) -> bool {
+        // The pixel's centre, in half pixels.
+        let (px, py) = (2 * x as i32 + 1, 2 * y as i32 + 1);
+        self.triangles[..self.triangle_count as usize].iter().filter(|t| t.reserved & crate::PLAYER_GEOMETRY != 0).any(|t| {
+            let edge = |a: usize, b: usize| {
+                let (ax, ay, bx, by) = (2 * t.x[a] as i32, 2 * t.y[a] as i32, 2 * t.x[b] as i32, 2 * t.y[b] as i32);
+                (bx - ax) as i64 * (py - ay) as i64 - (by - ay) as i64 * (px - ax) as i64
+            };
+            let (e0, e1, e2) = (edge(0, 1), edge(1, 2), edge(2, 0));
+            (e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)
+        })
+    }
+
     pub fn probe_player_pixels(&self, probe: &mut PlayerPixelProbe) {
         assert_eq!(self.padding, 0);
         for triangle in &self.triangles[..self.triangle_count as usize] {
@@ -711,10 +727,11 @@ impl Renderer {
         if area <= 0 {
             return;
         }
+        let (width, height) = crate::projection::picture_size();
         if triangle.x.iter().all(|&x| x <= 0)
-            || triangle.x.iter().all(|&x| x >= WIDTH as i16)
+            || triangle.x.iter().all(|&x| x >= width)
             || triangle.y.iter().all(|&y| y <= 0)
-            || triangle.y.iter().all(|&y| y >= HEIGHT as i16)
+            || triangle.y.iter().all(|&y| y >= height)
         {
             return;
         }

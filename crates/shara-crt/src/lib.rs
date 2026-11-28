@@ -656,7 +656,7 @@ mod tests {
             let rgba = presenter.read_back().unwrap();
             assert_eq!(rgba.len(), 1280 * 720 * 4);
             let px = |x: usize, y: usize| &rgba[(y * 1280 + x) * 4..(y * 1280 + x) * 4 + 3];
-            // The picture is 4:3 in the middle of the window: 960 wide, from x = 160.
+            // The picture (384 x 272 square pixels) is in the middle of the window: 1016 wide, from x = 132.
             let mean = |x0: usize, y0: usize| {
                 let mut sum = 0u32;
                 for y in y0..y0 + 16 {
