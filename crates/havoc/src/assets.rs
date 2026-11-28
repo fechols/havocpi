@@ -79,7 +79,6 @@ pub enum AssetError {
 pub fn u16_at(data: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([data[at], data[at + 1]])
 }
-#[cfg_attr(target_arch = "mos", link_section = ".phase.boot")]
 pub fn u32_at(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
 }
@@ -128,7 +127,6 @@ pub fn validate_header(data: &[u8]) -> Result<(), AssetError> {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.boot")]
 pub fn validate_model_directory(data: &[u8]) -> Result<(), AssetError> {
     if data.len() != MODEL_DIRECTORY_SIZE {
         return Err(AssetError::Size);
@@ -201,7 +199,6 @@ pub struct AssetBank<'a> {
 }
 impl<'a> AssetBank<'a> {
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.boot")]
     pub fn new(data: &'a [u8]) -> Result<Self, AssetError> {
         if data.len() != COMMON_SIZE && data.len() != MODEL_SIZE {
             return Err(AssetError::Size);
@@ -568,7 +565,6 @@ pub struct Segment<'a> {
 }
 impl<'a> Segment<'a> {
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.boot")]
     pub fn new(data: &'a [u8]) -> Result<Self, AssetError> {
         if data.len() != SEGMENT_SIZE && data.len() != SEGMENT_CACHE_SIZE {
             return Err(AssetError::Size);
@@ -623,7 +619,6 @@ impl<'a> Segment<'a> {
         Self { data }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn index(&self) -> u8 {
         self.data[4]
     }
@@ -647,13 +642,11 @@ impl<'a> Segment<'a> {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn spawn_count(&self) -> u8 {
         self.data[7]
     }
     /// Peek a checked record without decoding coordinates in the scheduler.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub(crate) fn spawn_distance(&self, i: u8, delay: u16) -> u16 {
         if i >= self.spawn_count() {
             return u16::MAX;
@@ -666,7 +659,6 @@ impl<'a> Segment<'a> {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn spawn(&self, i: u8) -> Spawn {
         if i >= self.spawn_count() {
             return Spawn::default();

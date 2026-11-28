@@ -7,21 +7,20 @@
 //! selected terrestrial enemies/obstacles and the Dreadnought). Exterior terrain
 //! cannot erase it; ordinary foreground still paints normally and retains the bit.
 
-#[cfg(not(target_arch = "mos"))]
 use crate::projection::project;
 use crate::space_dust::SpaceDustFrame;
 use crate::{GeometrySink, Vec3};
 
-#[cfg(all(feature = "span-front-to-back", not(target_arch = "mos")))]
+#[cfg(feature = "span-front-to-back")]
 mod front;
 #[cfg(test)]
 mod shadow_tests;
 mod sort;
 mod probe;
 pub use probe::PlayerPixelProbe;
-#[cfg(all(feature = "span-buffer", not(target_arch = "mos")))]
+#[cfg(feature = "span-buffer")]
 mod spans;
-#[cfg(all(feature = "span-buffer", not(target_arch = "mos")))]
+#[cfg(feature = "span-buffer")]
 pub use spans::SpanStats;
 
 pub const WIDTH: usize = 160;
@@ -82,7 +81,6 @@ const _: () = {
 /// than the horizon by perspective. Authored coordinates and the bounded
 /// offsets cannot overflow. The host reference; `fast_replay_scenery` drifts
 /// the staged records in place on the target.
-#[cfg(not(target_arch = "mos"))]
 #[inline(always)]
 pub(crate) fn drift_sky(points: &mut [Vec3; 3], flags: u8, parallax_x: i16, parallax_y: i16) {
     if flags & crate::game::STATIC_SKY != 0 {
@@ -91,7 +89,6 @@ pub(crate) fn drift_sky(points: &mut [Vec3; 3], flags: u8, parallax_x: i16, para
     }
 }
 
-#[cfg(not(target_arch = "mos"))]
 #[inline(never)]
 fn drift_points(points: &mut [Vec3; 3], parallax_x: i16, parallax_y: i16) {
     for point in points {
@@ -117,14 +114,12 @@ impl GeometrySink for SceneryStage<'_> {
         self.shadows.is_some()
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_aux")]
     fn shadow_caster(&mut self, caster: crate::shadow::Caster) {
         if let Some(frame) = &mut self.shadows {
             frame.push_caster(caster);
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
     fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         if self.count as usize == SCENERY_CAPACITY {
             self.renderer.dropped = self.renderer.dropped.saturating_add(1);
@@ -239,15 +234,12 @@ impl Renderer {
         self.dropped = 0;
         self.clear_color = clear_color & 15;
         self.padding = 0;
-        #[cfg(target_arch = "mos")]
-        sort::set_segments(0, 0);
     }
 
     /// The frame's commands in painter's order (far to near, ground shadows
     /// last), once the scene has been finished: what `render_band` rasterizes,
     /// for a renderer that fills the triangles itself. They cover rows 8..200
     /// only; the top band belongs to the GUI.
-    #[cfg(not(target_arch = "mos"))]
     pub fn commands(&self) -> impl Iterator<Item = Command> + '_ {
         assert_eq!(self.padding, 0, "raster pass consumed geometry commands");
         self.triangles[..self.triangle_count as usize].iter().map(|t| Command {
@@ -272,7 +264,6 @@ impl Renderer {
     /// The victory overlay darkens the completed battlefield before adding
     /// its medal. Commands and the clear color are each mapped exactly once.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.victory")]
     pub fn fade_scene(&mut self, ticks: u16) {
         self.clear_color = crate::victory::fade_color(self.clear_color, ticks);
         for triangle in &mut self.triangles[..self.triangle_count as usize] {
@@ -309,84 +300,26 @@ impl Renderer {
     /// Append one flat-ground silhouette triangle through the ordinary projector.
     /// The caller owns whole-caster rollback and keeps these commands as a suffix.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow")]
     pub fn append_ground_shadow_triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8) {
-        #[cfg(not(target_arch = "mos"))]
         self.triangle(a, b, c, color, crate::EXTERIOR_TERRAIN);
-        #[cfg(target_arch = "mos")]
-        unsafe {
-            extern "C" {
-                fn fast_shadow_clip_triangle(
-                    points: *const [Vec3; 3],
-                    color: u8,
-                    flags: u8,
-                    renderer: *mut Renderer,
-                );
-            }
-            assert_eq!(self.padding, 0, "begin a new frame before geometry");
-            // The kernel uses the fixed resident address. Passing the alias
-            // also tells LLVM that emission changes the caller's command count.
-            fast_shadow_clip_triangle(&[a, b, c], color, crate::EXTERIOR_TERRAIN, self);
-        }
     }
 
     /// Sort the ordinary scene, leaving solid ground silhouettes as a final layer.
     /// Their identical ink makes sorting the shadow suffix unnecessary.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
     pub fn finish_ground_shadows(&mut self, base_count: u16) {
         assert_eq!(self.padding, 0, "begin a new frame before geometry");
         assert!(base_count <= self.triangle_count, "shadow count");
         sort::depth_sort(&mut self.triangles[..base_count as usize]);
-        #[cfg(target_arch = "mos")]
-        for index in base_count..self.triangle_count {
-            // Projection is complete, and sorting has initialized the base prefix.
-            unsafe {
-                (SORT_ORDER as *mut u8)
-                    .add(index as usize)
-                    .write(index as u8)
-            };
-        }
     }
 
     /// Consume staged records before foreground can reuse their command bytes.
     /// Backdrop records (STATIC_SKY) receive the sky parallax here, so staging
     /// stays free of per-frame camera state.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     pub fn project_scenery(&mut self, count: u8, parallax_x: i16, parallax_y: i16) -> u16 {
         assert!(count as usize <= SCENERY_CAPACITY);
         assert_eq!(self.triangle_count, 0, "project scenery before foreground");
-        #[cfg(target_arch = "mos")]
-        {
-            extern "C" {
-                fn fast_replay_scenery(
-                    start: u8,
-                    count: u8,
-                    parallax_x: i16,
-                    parallax_y: i16,
-                ) -> u8;
-            }
-            let mut index = 0;
-            while index < count {
-                // SAFETY: the kernel consumes the staged records of this
-                // resident renderer in order and stops at the first one that
-                // needs near clipping, which it has already drifted.
-                index = unsafe { fast_replay_scenery(index, count, parallax_x, parallax_y) };
-                if index < count {
-                    let record = self.scenery_record(index);
-                    self.triangle(
-                        record.points[0],
-                        record.points[1],
-                        record.points[2],
-                        record.color,
-                        record.flags,
-                    );
-                    index += 1;
-                }
-            }
-        }
-        #[cfg(not(target_arch = "mos"))]
         for index in 0..count {
             let mut record = self.scenery_record(index);
             drift_sky(&mut record.points, record.flags, parallax_x, parallax_y);
@@ -421,18 +354,11 @@ impl Renderer {
     /// segment boundaries, which the sort kernel scans in logical order
     /// (foreground, then scenery, then anything added later).
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     pub fn scenery_last(&mut self, prefix: u16) {
         assert!(prefix <= self.triangle_count && self.triangle_count as usize <= TRIANGLE_CAPACITY);
         if prefix == 0 || prefix == self.triangle_count {
             return;
         }
-        #[cfg(target_arch = "mos")]
-        {
-            // prefix < count <= 256: the pivot is stored modulo 256 (0 = 256).
-            sort::set_segments(prefix as u8, self.triangle_count as u8);
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             self.reverse_commands(0, prefix);
             self.reverse_commands(prefix, self.triangle_count);
@@ -441,7 +367,6 @@ impl Renderer {
     }
 
     #[inline(never)]
-    #[cfg(not(target_arch = "mos"))]
     fn reverse_commands(&mut self, mut first: u16, mut end: u16) {
         while first < end {
             end -= 1;
@@ -470,13 +395,11 @@ impl Renderer {
 
     /// Stable far-to-near radix sort: ties retain their authored ordering.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
     pub fn finish(&mut self) {
         assert_eq!(self.padding, 0, "begin a new frame before geometry");
         sort::depth_sort(&mut self.triangles[..self.triangle_count as usize]);
     }
 
-    #[cfg(not(target_arch = "mos"))]
     #[inline(always)]
     pub fn render_band(&self, band: u8, pixels: &mut [u8; BAND_PIXELS]) {
         self.render_band_with_ambient(band, pixels, None);
@@ -484,7 +407,6 @@ impl Renderer {
 
     /// Host reference of the classic band: one byte per pixel, to be
     /// quantized by `pack_band`.
-    #[cfg(not(target_arch = "mos"))]
     #[inline(never)]
     pub fn render_band_with_ambient(
         &self,
@@ -508,7 +430,6 @@ impl Renderer {
 
     /// Host reference of the cell-direct pass: the same geometry walk as
     /// `render_band_with_ambient`, painting spans into a `CellBand`.
-    #[cfg(not(target_arch = "mos"))]
     pub fn render_band_cells(
         &self,
         band: u8,
@@ -528,7 +449,6 @@ impl Renderer {
         });
     }
 
-    #[cfg(not(target_arch = "mos"))]
     fn band_spans(&self, band: u8, mut paint: impl FnMut(usize, usize, usize, u8)) {
         for triangle in &self.triangles[..self.triangle_count as usize] {
             let (mut head, tail) = prepare_triangle(triangle);
@@ -540,7 +460,7 @@ impl Renderer {
     /// Experimental span rendering, retaining the classic band's raw colors
     /// and terrain coverage. `span-front-to-back` selects reverse ownership;
     /// `span-buffer` alone selects deferred painter-order composition.
-    #[cfg(all(feature = "span-buffer", not(target_arch = "mos")))]
+    #[cfg(feature = "span-buffer")]
     pub fn render_band_spans(
         &self,
         band: u8,
@@ -561,7 +481,7 @@ impl Renderer {
 
     /// Write only visible spans into cell palettes using the selected span
     /// backend. Palette slot order may differ from the painter.
-    #[cfg(all(feature = "span-buffer", not(target_arch = "mos")))]
+    #[cfg(feature = "span-buffer")]
     pub fn render_band_span_cells(
         &self,
         band: u8,
@@ -580,11 +500,7 @@ impl Renderer {
         }
     }
 
-    #[cfg(all(
-        feature = "span-buffer",
-        not(feature = "span-front-to-back"),
-        not(target_arch = "mos")
-    ))]
+    #[cfg(all(feature = "span-buffer", not(feature = "span-front-to-back")))]
     fn compose_band(&self, band: u8, ambient: Option<&SpaceDustFrame>) -> spans::SpanBand {
         assert_eq!(self.padding, 0, "raster pass consumed geometry commands");
         let mut spans = spans::SpanBand::new(self.clear_color);
@@ -600,7 +516,7 @@ impl Renderer {
         spans
     }
 
-    #[cfg(all(feature = "span-front-to-back", not(target_arch = "mos")))]
+    #[cfg(feature = "span-front-to-back")]
     fn render_front_band(
         &self,
         band: u8,
@@ -638,48 +554,24 @@ impl Renderer {
     /// Consume sorted geometry into a bounded sequential raster pass. A second
     /// pass requires begin(); the borrow prevents geometry changes during a pass.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     pub fn raster_pass(&mut self) -> Option<RasterPass<'_>> {
-        let required = if cfg!(target_arch = "mos") { 1 } else { 0 };
+        let required = if false { 1 } else { 0 };
         if self.padding != required {
             return None;
         }
         self.padding = 2;
         #[allow(unused_mut)]
         let mut pass = RasterPass::new(self);
-        #[cfg(not(target_arch = "mos"))]
         pass.prepare(None);
         Some(pass)
     }
 
-    /// SHADOW retires its frame before PIXELS reuses the prepared records.
-    #[cfg(target_arch = "mos")]
-    #[inline(never)]
-    #[link_section = ".phase.shadow.final"]
-    pub fn prepare_raster(&mut self) {
-        assert_eq!(self.padding, 0);
-        let mut pass = RasterPass::new(self);
-        pass.prepare(None);
-        pass.renderer.padding = 1;
-    }
 
-    /// Reuse the normal preparation pass to sample the player's silhouette.
-    #[cfg(target_arch = "mos")]
-    #[inline(never)]
-    #[link_section = ".phase.shadow.final"]
-    pub fn prepare_raster_with_probe(&mut self, probe: &mut PlayerPixelProbe) {
-        assert_eq!(self.padding, 0);
-        let mut pass = RasterPass::new(self);
-        pass.prepare(Some(probe));
-        pass.renderer.padding = 1;
-    }
 
     /// Host captures use the same prepared-edge predicate without consuming
     /// commands; native rendering performs this during its existing preparation.
-    #[cfg(not(target_arch = "mos"))]
     /// Whether one of the player's own triangles covers the pixel (x, y), in a picture of any size (the
     /// probe below is the C64's, for its 160 x 200).
-    #[cfg(not(target_arch = "mos"))]
     pub fn player_covers(&self, x: i16, y: i16) -> bool {
         // The pixel's centre, in half pixels.
         let (px, py) = (2 * x as i32 + 1, 2 * y as i32 + 1);
@@ -705,13 +597,11 @@ impl Renderer {
 
     /// Project, cull and record one triangle whose corners all lie at or
     /// behind the near plane: the host reference of `fast_emit_triangle`.
-    #[cfg(not(target_arch = "mos"))]
     #[inline(always)]
     fn emit_unclipped(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         self.project_triangle(a, b, c, color, flags);
     }
 
-    #[cfg(not(target_arch = "mos"))]
     #[inline(never)]
     fn project_triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         let mut triangle = Triangle::EMPTY;
@@ -763,22 +653,8 @@ impl GeometrySink for Renderer {
         Renderer::scenery_last(self, prefix);
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         assert_eq!(self.padding, 0, "begin a new frame before geometry");
-        #[cfg(target_arch = "mos")]
-        {
-            extern "C" {
-                fn fast_clip_triangle(points: *const [Vec3; 3], color: u8, flags: u8);
-            }
-            let points = [a, b, c];
-            // SAFETY: the kernel performs exactly this function's near-plane
-            // classification, clipping and emission on the resident RENDERER
-            // (the only Renderer the target constructs) through
-            // fast_emit_triangle and GEOMETRY's projection cache.
-            unsafe { fast_clip_triangle(&points, color, flags) };
-        }
-        #[cfg(not(target_arch = "mos"))]
         self.triangle_reference(a, b, c, color, flags);
     }
 }
@@ -786,7 +662,6 @@ impl GeometrySink for Renderer {
 impl Renderer {
     /// The host reference of the sink: near-plane classification, Sutherland–
     /// Hodgman clipping against z = NEAR and projection of the pieces.
-    #[cfg(not(target_arch = "mos"))]
     fn triangle_reference(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         if a.z >= NEAR && b.z >= NEAR && c.z >= NEAR {
             self.emit_unclipped(a, b, c, color, flags);
@@ -822,7 +697,6 @@ impl Renderer {
 }
 
 #[inline(never)]
-#[cfg(not(target_arch = "mos"))]
 fn near_intersection(a: Vec3, b: Vec3) -> Vec3 {
     // Both owners of a shared edge must round the same intersection, even
     // when their winding traverses that edge in opposite directions.
@@ -855,7 +729,6 @@ struct RasterTail {
     bottom: u8,
     color_flags: u8,
 }
-#[cfg(not(target_arch = "mos"))]
 impl RasterTail {
     const EMPTY: Self = Self {
         lower_x: 0,
@@ -881,54 +754,29 @@ const _: [(); 11] = [(); core::mem::offset_of!(RasterTail, color_flags)];
 pub struct RasterPass<'a> {
     renderer: &'a mut Renderer,
     next_band: u8,
-    #[cfg(not(target_arch = "mos"))]
     tails: [RasterTail; TRIANGLE_CAPACITY],
-    #[cfg(not(target_arch = "mos"))]
     masks: [[u8; 32]; 25],
-    #[cfg(all(feature = "span-buffer", not(target_arch = "mos")))]
+    #[cfg(feature = "span-buffer")]
     span_stats: SpanStats,
 }
-#[cfg(target_arch = "mos")]
-const SORT_ORDER: usize = 0x7600;
-#[cfg(target_arch = "mos")]
-const RASTER_HEADS: usize = 0xef20;
 impl<'a> RasterPass<'a> {
     #[inline(always)]
     fn new(renderer: &'a mut Renderer) -> Self {
         Self {
             renderer,
             next_band: 0,
-            #[cfg(not(target_arch = "mos"))]
             tails: [RasterTail::EMPTY; TRIANGLE_CAPACITY],
-            #[cfg(not(target_arch = "mos"))]
             masks: [[0; 32]; 25],
-            #[cfg(all(feature = "span-buffer", not(target_arch = "mos")))]
+            #[cfg(feature = "span-buffer")]
             span_stats: SpanStats::default(),
         }
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
     fn prepare(&mut self, mut probe: Option<&mut PlayerPixelProbe>) {
         self.masks_mut().fill([0; 32]);
         for index in 0..self.renderer.triangle_count as usize {
-            #[cfg(target_arch = "mos")]
-            let tail = unsafe {
-                let source = *(SORT_ORDER as *const u8).add(index) as usize;
-                let head = self.head_ptr(index);
-                let tail = self.tails_mut().as_mut_ptr().add(index);
-                let player = self.renderer.triangles[source].reserved & crate::PLAYER_GEOMETRY != 0;
-                prepare_triangle_into(&self.renderer.triangles[source], &mut *head, &mut *tail);
-                if player {
-                    if let Some(probe) = probe.as_deref_mut() {
-                        probe.triangle(&*head, &*tail);
-                    }
-                }
-                *tail
-            };
-            #[cfg(not(target_arch = "mos"))]
             let (head, tail) = prepare_triangle(&self.renderer.triangles[index]);
-            #[cfg(not(target_arch = "mos"))]
             {
                 if self.renderer.triangles[index].reserved & crate::PLAYER_GEOMETRY != 0 {
                     if let Some(probe) = probe.as_deref_mut() {
@@ -946,23 +794,13 @@ impl<'a> RasterPass<'a> {
         }
     }
     /// Accumulated compositor work for the visible bands produced by this pass.
-    #[cfg(all(feature = "span-buffer", not(target_arch = "mos")))]
+    #[cfg(feature = "span-buffer")]
     pub fn span_stats(&self) -> SpanStats {
         self.span_stats
     }
 
     #[inline(always)]
-    #[cfg(target_arch = "mos")]
-    fn tails_mut(&mut self) -> &mut [RasterTail; TRIANGLE_CAPACITY] {
-        unsafe { &mut *(0xe000 as *mut [RasterTail; TRIANGLE_CAPACITY]) }
-    }
-    #[inline(always)]
     fn masks_mut(&mut self) -> &mut [[u8; 32]; 25] {
-        #[cfg(target_arch = "mos")]
-        unsafe {
-            &mut *(0xec00 as *mut [[u8; 32]; 25])
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             &mut self.masks
         }
@@ -971,11 +809,6 @@ impl<'a> RasterPass<'a> {
     /// target, the (sorted) command's own bytes on the host.
     #[inline(always)]
     fn head_ptr(&mut self, index: usize) -> *mut RasterHead {
-        #[cfg(target_arch = "mos")]
-        {
-            (RASTER_HEADS + index * 16) as *mut RasterHead
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             self.renderer
                 .triangles
@@ -984,7 +817,6 @@ impl<'a> RasterPass<'a> {
                 .cast()
         }
     }
-    #[cfg(not(target_arch = "mos"))]
     #[inline(always)]
     fn write_head(&mut self, index: usize, head: RasterHead) {
         // Triangle storage can be only 2-byte aligned on the host. No typed
@@ -999,7 +831,6 @@ impl<'a> RasterPass<'a> {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     pub fn next_band_with_ambient(
         &mut self,
         pixels: &mut [u8; BAND_PIXELS],
@@ -1011,80 +842,9 @@ impl<'a> RasterPass<'a> {
             return None;
         }
         self.next_band += 1;
-        #[cfg(target_arch = "mos")]
-        unsafe {
-            // PIXELS owns this byte between preparation and packing. It is
-            // reset even for hidden/empty bands; the IRQ never accesses it.
-            (0x77ab as *mut u8).write_volatile(0);
-        }
-        #[cfg(all(not(feature = "span-buffer"), not(target_arch = "mos")))]
+        #[cfg(not(feature = "span-buffer"))]
         let mut coverage_seen = false;
-        #[cfg(target_arch = "mos")]
-        {
-            // The cell writer starts every band from its clear colour: a
-            // band the HUD replaces still needs fresh palettes and flags.
-            let mut cells = crate::cells::NativeCells;
-            cells.clear(self.renderer.clear_color);
-            #[cfg(feature = "span-buffer")]
-            extern "C" {
-                fn fast_span_clear();
-                fn fast_span_plot(row: u8, x: u8, color: u8);
-                #[cfg(not(feature = "span-front-to-back"))]
-                fn fast_span_flush();
-            }
-            // Preparation has consumed every command before this point. The
-            // compositor borrows only the retired command bytes at $D000.
-            #[cfg(feature = "span-buffer")]
-            unsafe {
-                fast_span_clear()
-            };
-            #[cfg(not(feature = "span-front-to-back"))]
-            if paint_scene {
-                if let Some(ambient) = ambient {
-                    #[cfg(not(feature = "span-buffer"))]
-                    ambient.draw_band(band, &mut cells);
-                    #[cfg(feature = "span-buffer")]
-                    for &(x, y) in ambient.positions() {
-                        if y >> 3 == band {
-                            // prepare() guarantees x<160 for every visible y.
-                            unsafe { fast_span_plot(y & 7, x, crate::space_dust::COLOR) };
-                        }
-                    }
-                }
-            }
-            extern "C" {
-                fn fast_raster_band(mask: *const u8, pixels: *mut u8, band_y: u8, paint: u8);
-            }
-            // SAFETY: the kernel derives each marked triangle's persistent
-            // head ($EF20 + 16 i) and prepared tail ($E000 + 12 i) from its
-            // sorted position and paints through the cell writer; `pixels`
-            // is the fixed band at $8E00 that overflowed cells expand into.
-            unsafe {
-                fast_raster_band(
-                    self.masks_mut()[band as usize].as_ptr(),
-                    pixels.as_mut_ptr(),
-                    band * 8,
-                    paint_scene as u8,
-                );
-            }
-            #[cfg(all(feature = "span-buffer", not(feature = "span-front-to-back")))]
-            if paint_scene {
-                // Final runs are disjoint; the HUD draws after this pass.
-                unsafe { fast_span_flush() };
-            }
-            #[cfg(feature = "span-front-to-back")]
-            if paint_scene {
-                if let Some(ambient) = ambient {
-                    for &(x, y) in ambient.positions() {
-                        if y >> 3 == band {
-                            // Dust is the last candidate in the reverse pass.
-                            unsafe { fast_span_plot(y & 7, x, crate::space_dust::COLOR) };
-                        }
-                    }
-                }
-            }
-        }
-        #[cfg(all(not(feature = "span-front-to-back"), not(target_arch = "mos")))]
+        #[cfg(not(feature = "span-front-to-back"))]
         {
             #[cfg(feature = "span-buffer")]
             let mut spans = spans::SpanBand::new(self.renderer.clear_color);
@@ -1134,7 +894,7 @@ impl<'a> RasterPass<'a> {
                 self.span_stats += spans.stats;
             }
         }
-        #[cfg(all(feature = "span-front-to-back", not(target_arch = "mos")))]
+        #[cfg(feature = "span-front-to-back")]
         {
             let mut spans = if paint_scene {
                 Some(front::FrontBand::new(self.renderer.clear_color, pixels))
@@ -1192,7 +952,6 @@ impl<'a> RasterPass<'a> {
 // Projected coordinates are within +/-8191. dx*65536 and dx*t*2 fit i32;
 // the visible-center fraction t is below 32768 and its numerator below 2^28.
 #[inline(never)]
-#[cfg(not(target_arch = "mos"))]
 fn prepare_edge(ax: i16, ay: i16, bx: i16, by: i16) -> (i32, i32) {
     if ay == by || by <= 0 || ay >= 200 {
         return (0, 0);
@@ -1208,7 +967,6 @@ fn prepare_edge(ax: i16, ay: i16, bx: i16, by: i16) -> (i32, i32) {
     )
 }
 
-#[cfg(not(target_arch = "mos"))]
 fn prepare_triangle(triangle: &Triangle) -> (RasterHead, RasterTail) {
     let mut head = RasterHead {
         long_x: 0,
@@ -1222,26 +980,7 @@ fn prepare_triangle(triangle: &Triangle) -> (RasterHead, RasterTail) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
 fn prepare_triangle_into(triangle: &Triangle, head: &mut RasterHead, tail: &mut RasterTail) {
-    #[cfg(target_arch = "mos")]
-    {
-        extern "C" {
-            fn fast_prepare_triangle(
-                triangle: *const Triangle,
-                head: *mut RasterHead,
-                tail: *mut RasterTail,
-            );
-        }
-        // PIXELS owns $77A0-$77BE until all edges have been prepared;
-        // row walking and packing reuse it afterward. The kernel copies all
-        // input bytes before writing either output, preserving the reference's
-        // signed rounding and sorting parity.
-        unsafe {
-            fast_prepare_triangle(triangle, head, tail);
-        }
-    }
-    #[cfg(not(target_arch = "mos"))]
     {
         // Keep the independent host reference explicit: sort each endpoint
         // pair and retain parity before preparing three canonical edges.
@@ -1276,14 +1015,12 @@ fn prepare_triangle_into(triangle: &Triangle, head: &mut RasterHead, tail: &mut 
     }
 }
 
-#[cfg(not(target_arch = "mos"))]
 struct Point2 {
     x: i16,
     y: i16,
 }
 
 #[inline(never)]
-#[cfg(not(target_arch = "mos"))]
 fn sort_pair(a: &mut Point2, b: &mut Point2) -> u8 {
     if a.y > b.y || (a.y == b.y && a.x > b.x) {
         let x = a.x;
@@ -1298,7 +1035,6 @@ fn sort_pair(a: &mut Point2, b: &mut Point2) -> u8 {
     }
 }
 
-#[cfg(not(target_arch = "mos"))]
 fn seek_row(head: &mut RasterHead, tail: &RasterTail, row: u8) {
     let row = row.max(tail.top).min(tail.bottom);
     head.long_x += head.long_step * (row - tail.top) as i32;
@@ -1312,7 +1048,6 @@ fn seek_row(head: &mut RasterHead, tail: &RasterTail, row: u8) {
 
 /// Walk a triangle's rows within one band, reporting every nonempty span as
 /// (band row, first, end, color_flags) in top-to-bottom order.
-#[cfg(not(target_arch = "mos"))]
 fn raster_rows(
     head: &mut RasterHead,
     tail: &RasterTail,
@@ -1339,7 +1074,6 @@ fn raster_rows(
     }
 }
 
-#[cfg(not(target_arch = "mos"))]
 fn paint_reference_span(
     pixels: &mut [u8; BAND_PIXELS],
     row: usize,
@@ -1406,8 +1140,6 @@ const fn color_distances() -> [[u16; 16]; 16] {
     result
 }
 
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", used)]
 static COLOR_DISTANCE: [[u16; 16]; 16] = color_distances();
 
 /// Convert one 160x8 band into forty VIC-II multicolor cells. The global
@@ -1415,7 +1147,6 @@ static COLOR_DISTANCE: [[u16; 16]; 16] = color_distances();
 /// screen high/low nibbles and one color RAM nibble for its other colours.
 /// Output bitmap bytes are cell-major, matching the native VIC bitmap layout.
 #[inline(never)]
-#[cfg(not(target_arch = "mos"))]
 pub fn pack_band(
     pixels: &[u8; BAND_PIXELS],
     previous_screen: &[u8; 40],
@@ -1449,7 +1180,6 @@ pub fn pack_band(
 /// which code 0 shows and which therefore needs no slot. Unused slots hold the
 /// background colour. Returns the eight bitmap bytes, screen byte and color
 /// nibble.
-#[cfg(not(target_arch = "mos"))]
 pub fn pack_cell(
     pixels: &[u8; BAND_PIXELS],
     cell: usize,
@@ -1590,7 +1320,6 @@ pub trait Canvas {
 }
 
 /// The classic pixel band: one byte per pixel, quantized by `pack_band`.
-#[cfg(not(target_arch = "mos"))]
 impl Canvas for [u8; BAND_PIXELS] {
     #[inline(always)]
     fn span(&mut self, row: usize, first: usize, end: usize, color: u8) {
@@ -1620,7 +1349,6 @@ impl Canvas for [u8; BAND_PIXELS] {
 
 /// Draw a compact 3x5 uppercase/digit font, with a one-pixel advance gap.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub fn draw_text(band: u8, canvas: &mut impl Canvas, x: i16, y: i16, text: &[u8], color: u8) {
     let row = y.wrapping_sub(band as i16 * 8);
     if band >= 25
@@ -1645,7 +1373,6 @@ pub fn draw_text(band: u8, canvas: &mut impl Canvas, x: i16, y: i16, text: &[u8]
 /// Integer scaling for title lettering; ordinary HUD text uses scale one.
 /// Each lit glyph pixel becomes a `scale`-wide span on `scale` rows.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub fn draw_text_scaled(
     band: u8,
     canvas: &mut impl Canvas,
@@ -1694,7 +1421,6 @@ pub fn draw_text_scaled(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub fn draw_bar(
     band: u8,
     canvas: &mut impl Canvas,
@@ -1740,7 +1466,6 @@ pub fn draw_bar(
 
 /// Fill a pixel slice; the classic pixel band is host-only now that the
 /// target paints cells directly.
-#[cfg(not(target_arch = "mos"))]
 pub(crate) fn fill_color(pixels: &mut [u8], color: u8) {
     pixels.fill(color);
 }
@@ -1793,7 +1518,6 @@ static FONT: [[u8; 5]; 43] = [
 ];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub(crate) fn glyph(c: u8) -> &'static [u8; 5] {
     let index = match c {
         b'A'..=b'Z' => c - b'A',

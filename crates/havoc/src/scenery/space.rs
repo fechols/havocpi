@@ -1,13 +1,10 @@
 //! Small, independently loaded orbital environments. Only visible hazards are
 //! actors; these distant structures stay outside the player's flight corridor.
 use super::{Decoration, SceneSink};
-#[cfg(target_arch = "mos")]
-use crate::GeometrySink;
 use crate::Vec3;
 
 // Small immutable orbital tables use resident code/constant space. Rock
 // vertices share the scenery-only helper image, retired before GEOMETRY.
-#[cfg_attr(target_arch = "mos", link_section = ".text.orbital_data")]
 static STARS: [[i16; 2]; 10] = [
     [-2730, 1680],
     [-2160, -420],
@@ -20,7 +17,6 @@ static STARS: [[i16; 2]; 10] = [
     [2320, 1510],
     [2860, 190],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".rodata.orbital_data")]
 static RING: [[i16; 2]; 8] = [
     [0, 256],
     [181, 181],
@@ -33,7 +29,6 @@ static RING: [[i16; 2]; 8] = [
 ];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.space_shared")]
 fn stars(sink: &mut SceneSink<'_>) {
     for [x, y] in STARS {
         sink.triangle(
@@ -55,7 +50,6 @@ fn stars(sink: &mut SceneSink<'_>) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.space_shared")]
 fn quad(sink: &mut SceneSink<'_>, p: [Vec3; 4], color: u8) {
     sink.triangle(p[0], p[1], p[2], color, 0);
     sink.triangle(p[0], p[2], p[3], color, 0);
@@ -64,7 +58,6 @@ fn quad(sink: &mut SceneSink<'_>, p: [Vec3; 4], color: u8) {
 /// A physical thin panel has separate front and back surfaces. Both use the
 /// ordinary one-sided renderer; there is no material or renderer exemption.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.shipyard")]
 fn panel(sink: &mut SceneSink<'_>, p: [Vec3; 4], color: u8) {
     let back = [p[0], p[3], p[2], p[1]];
     quad(sink, p, color);
@@ -87,7 +80,6 @@ fn deck(sink: &mut SceneSink<'_>, p: [Vec3; 4], color: u8, flags: u8) {
 /// The common starfield remains, so changing the loaded tail at tick 200 is
 /// visually exact even when foreground rendering skips the midpoint itself.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.space_shared")]
 fn drop(context: &Decoration) -> i16 {
     if context.elapsed >= 399 {
         0
@@ -98,7 +90,6 @@ fn drop(context: &Decoration) -> i16 {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_extra")]
 fn clock(context: &Decoration) -> u16 {
     if context.elapsed >= 200 && context.elapsed < 400 {
         context.elapsed.wrapping_sub(400)
@@ -262,13 +253,10 @@ const fn body_faces<const N: usize>(points: &[[i16; 2]], faces: &[[u8; 4]; N]) -
     result
 }
 
-#[cfg_attr(target_arch = "mos", link_section = ".text.orbital_data")]
 static PLANET: [BodyFace; 16] = body_faces(&PLANET_POINTS, &PLANET_FACES);
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.moon.data")]
 static MOON: [BodyFace; 20] = body_faces(&MOON_POINTS, &MOON_FACES);
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.space_shared")]
 fn body(sink: &mut SceneSink<'_>, x: i16, y: i16, faces: &[BodyFace]) {
     for face in faces {
         let p = |corner: usize| {
@@ -284,7 +272,6 @@ fn body(sink: &mut SceneSink<'_>, x: i16, y: i16, faces: &[BodyFace]) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.space_shared")]
 fn planet(sink: &mut SceneSink<'_>, x: i16, y: i16) {
     body(sink, x, y, &PLANET);
 }
@@ -318,11 +305,9 @@ const fn rock_points(radius: i16) -> [Vec3; 8] {
     points
 }
 
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_extra.data")]
 static ROCKS: [[Vec3; 8]; 3] = [rock_points(95), rock_points(130), rock_points(170)];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.space_shared")]
 fn rock(sink: &mut SceneSink<'_>, center: Vec3, kind: usize, color: u8) {
     if sink.shadow_enabled() {
         let radius = [95, 130, 170][kind];
@@ -369,7 +354,6 @@ fn rock(sink: &mut SceneSink<'_>, center: Vec3, kind: usize, color: u8) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.space_shared")]
 fn asteroid_debris(sink: &mut SceneSink<'_>, ticks: u16, fine: i16, drop: i16) {
     for i in 0..2u16 {
         let z = 2000 - ((ticks.wrapping_add(i * 128) & 255) * 8) as i16 - fine;
@@ -387,8 +371,6 @@ fn asteroid_debris(sink: &mut SceneSink<'_>, ticks: u16, fine: i16, drop: i16) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.ascent.entry")]
 pub fn scenic_ascent(sink: &mut SceneSink<'_>, context: &Decoration) {
     let tick = context.elapsed;
     // The coast and clouds recede below the cockpit during the climb.
@@ -431,8 +413,6 @@ pub fn scenic_ascent(sink: &mut SceneSink<'_>, context: &Decoration) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.asteroid.entry")]
 pub fn scenic_asteroid(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context);
@@ -441,8 +421,6 @@ pub fn scenic_asteroid(sink: &mut SceneSink<'_>, context: &Decoration) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.moon.entry")]
 pub fn scenic_moon(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context);
@@ -466,7 +444,6 @@ pub fn scenic_moon(sink: &mut SceneSink<'_>, context: &Decoration) {
 // Both hull tables share one closed face list and are fitted by
 // tools/derive-space-art.py to Ludo AI models of each painting's ships: the
 // parked carrier hulls here, the graveyard wrecks in that tail's data.
-#[cfg_attr(target_arch = "mos", link_section = ".rodata.orbital_data")]
 static HULL_POINTS: [[i16; 3]; 8] = [
     [-20, -12, -61],
     [20, -12, -61],
@@ -477,7 +454,6 @@ static HULL_POINTS: [[i16; 3]; 8] = [
     [0, -43, -97],
     [210, 96, 663],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.graveyard.data")]
 static GRAVEYARD_HULL_POINTS: [[i16; 3]; 8] = [
     [-67, -3, -23],
     [67, -3, -23],
@@ -488,7 +464,6 @@ static GRAVEYARD_HULL_POINTS: [[i16; 3]; 8] = [
     [0, -120, -43],
     [210, 119, 732],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".rodata.orbital_data")]
 static HULL_FACES: [[u8; 4]; 12] = [
     [0, 3, 2, 0],
     [0, 2, 1, 0],
@@ -509,7 +484,6 @@ static HULL_FACES: [[u8; 4]; 12] = [
 macro_rules! wreck {
     ($name:ident, $section:literal, $points:expr, $palette:expr, $casts_shadow:literal) => {
         #[inline(never)]
-        #[cfg_attr(target_arch = "mos", link_section = $section)]
         fn $name(sink: &mut SceneSink<'_>, x: i16, y: i16, z: i16) {
             if $casts_shadow && sink.shadow_enabled() {
                 sink.shadow_caster(crate::shadow::Caster {
@@ -549,8 +523,6 @@ wreck!(
 );
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.graveyard.entry")]
 pub fn scenic_graveyard(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context) + context.camera_y;
@@ -580,8 +552,6 @@ pub fn scenic_graveyard(sink: &mut SceneSink<'_>, context: &Decoration) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.shipyard.entry")]
 pub fn scenic_shipyard(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context) + context.camera_y;
@@ -686,8 +656,6 @@ pub fn scenic_shipyard(sink: &mut SceneSink<'_>, context: &Decoration) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.carrier.entry")]
 pub fn scenic_carrier(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context) + context.camera_y;
@@ -774,7 +742,6 @@ pub fn scenic_carrier(sink: &mut SceneSink<'_>, context: &Decoration) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.gate")]
 fn gate_point(v: [i16; 2], radius: i16, travel: i16) -> Vec3 {
     Vec3 {
         x: crate::math::mul_q8(v[0], radius),
@@ -784,8 +751,6 @@ fn gate_point(v: [i16; 2], radius: i16, travel: i16) -> Vec3 {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.gate.entry")]
 pub fn scenic_gate(sink: &mut SceneSink<'_>, context: &Decoration) {
     stars(sink);
     let travel = drop(context) + context.camera_y;

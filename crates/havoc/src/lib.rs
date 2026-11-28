@@ -1,9 +1,4 @@
-#![no_std]
-
-#[cfg(any(test, feature = "host-tools"))]
 extern crate self as havoc;
-#[cfg(any(test, feature = "host-tools"))]
-extern crate std;
 
 pub mod assets;
 mod asteroid;
@@ -101,7 +96,6 @@ pub fn emit_mesh(
 /// results and reaching the sink one triangle at a time.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
 pub fn emit_mesh_reference(
     sink: &mut impl GeometrySink,
     bank: &assets::AssetBank<'_>,
@@ -115,7 +109,7 @@ pub fn emit_mesh_reference(
     // Every vertex is transformed once into this array; the native build
     // keeps the array small to spare the 1 KiB software stack and recomputes
     // the medal's remaining vertices on demand (Victory only).
-    const CACHED_VERTICES: usize = if cfg!(target_arch = "mos") { 32 } else { 128 };
+    const CACHED_VERTICES: usize = if false { 32 } else { 128 };
     let mut vertices = [Vec3 { x: 0, y: 0, z: 0 }; CACHED_VERTICES];
     let transform = MeshTransform {
         position,
@@ -158,7 +152,6 @@ struct MeshTransform {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
 fn transformed_mesh_vertex(
     bank: &assets::AssetBank<'_>,
     transform: &MeshTransform,

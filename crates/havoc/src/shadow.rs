@@ -53,7 +53,6 @@ impl ShadowFrame {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_aux")]
     pub fn reset(&mut self) {
         self.clear();
     }
@@ -69,7 +68,6 @@ impl ShadowFrame {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_aux")]
     pub fn push_caster(&mut self, caster: Caster) {
         if valid_caster(caster) && (self.caster_count as usize) < CASTER_CAPACITY {
             self.casters[self.caster_count as usize] = caster;
@@ -78,7 +76,6 @@ impl ShadowFrame {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow")]
     pub fn insert_caster(&mut self, index: u8, caster: Caster) -> bool {
         if !valid_caster(caster) {
             return false;
@@ -121,14 +118,12 @@ impl ShadowFrame {
         &self.casters[..self.caster_count as usize]
     }
 
-    #[cfg(not(target_arch = "mos"))]
     pub fn render(&mut self, renderer: &mut Renderer, ground_y: i16, color: u8) {
         self.render_unsorted(renderer, ground_y, color);
         self.finish(renderer);
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow")]
     pub fn render_unsorted(&mut self, renderer: &mut Renderer, ground_y: i16, color: u8) {
         self.base_count = renderer.triangle_count;
         for index in 0..self.caster_count as usize {
@@ -164,13 +159,11 @@ impl ShadowFrame {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
     pub fn finish(&self, renderer: &mut Renderer) {
         renderer.finish_ground_shadows(self.base_count);
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
     pub fn finish_without_shadows(&mut self, renderer: &mut Renderer) {
         self.base_count = renderer.triangle_count;
         self.command_count = 0;
@@ -178,12 +171,6 @@ impl ShadowFrame {
     }
 }
 
-/// No reference obtained here may survive raster preparation.
-#[cfg(target_arch = "mos")]
-#[inline(always)]
-pub unsafe fn native_frame() -> &'static mut ShadowFrame {
-    &mut *(0xE800 as *mut ShadowFrame)
-}
 
 #[inline(always)]
 fn valid_caster(caster: Caster) -> bool {
@@ -196,7 +183,6 @@ fn valid_caster(caster: Caster) -> bool {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.shadow")]
 fn footprint(caster: Caster, ground_y: i16) -> ([Vec3; 6], usize) {
     let x = caster.half_x;
     let z = caster.half_z;

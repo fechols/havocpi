@@ -312,7 +312,6 @@ impl CellBand {
     /// Produce the VIC bytes of the band. `old_screen`/`old_color` are the
     /// cells' preceding attributes, used only by overflowed cells' quantizer.
     /// A free slot shows the clear colour (key 0), which no code selects.
-    #[cfg(not(target_arch = "mos"))]
     pub fn finish(
         &self,
         old_screen: &[u8; 40],
@@ -359,60 +358,9 @@ impl crate::render::Canvas for CellBand {
     }
 }
 
-/// The target's band: the kernels in `target-c64/asm/cells.S` keep the same
-/// state in fixed RAM (`CODES` at $9400, metadata at $9540, palettes at $9680,
-/// overflow flags at $7728, the pixel form at $8E00), so this is a handle.
-#[cfg(target_arch = "mos")]
-pub struct NativeCells;
 
-#[cfg(target_arch = "mos")]
-extern "C" {
-    fn fast_cell_clear(color: u8);
-    fn fast_cell_span(row: u8, first: u8, end: u8, color: u8);
-    fn fast_cell_plot(row: u8, x: u8, color: u8);
-    fn fast_cell_glyph(row: u8, x: u8, rows: *const u8, color: u8);
-    fn fast_cell_stage(old_screen: *const u8, old_colors: *const u8);
-}
 
-#[cfg(target_arch = "mos")]
-impl NativeCells {
-    /// Start a band filled with `color`.
-    #[inline(always)]
-    pub fn clear(&mut self, color: u8) {
-        // SAFETY: the kernel writes only the fixed PIXELS-phase cell state.
-        unsafe { fast_cell_clear(color) };
-    }
-    /// Stage the band's VIC bytes in fixed RAM: bitmap at $9540, screen at
-    /// $7700 and colors at $7728. The preceding attributes are read only;
-    /// live color RAM needs I/O mapped in. Staging consumes the band's cover,
-    /// metadata and overflow state. Publish it before calling `clear`, and
-    /// clear before painting or staging another band.
-    #[inline(always)]
-    pub fn stage(&mut self, old_screen: &[u8; 40], old_colors: &[u8; 40]) {
-        // SAFETY: the statically sized inputs provide the complete preceding
-        // attributes; output occupies only the fixed PIXELS-phase workspace.
-        unsafe { fast_cell_stage(old_screen.as_ptr(), old_colors.as_ptr()) };
-    }
-}
 
-#[cfg(target_arch = "mos")]
-impl crate::render::Canvas for NativeCells {
-    #[inline(always)]
-    fn span(&mut self, row: usize, first: usize, end: usize, color: u8) {
-        // SAFETY: callers keep row < 8 and first <= end <= 160.
-        unsafe { fast_cell_span(row as u8, first as u8, end as u8, color) };
-    }
-    #[inline(always)]
-    fn plot(&mut self, row: usize, x: usize, color: u8) {
-        // SAFETY: callers keep row < 8 and x < 160.
-        unsafe { fast_cell_plot(row as u8, x as u8, color) };
-    }
-    #[inline(always)]
-    fn glyph(&mut self, row: usize, x: usize, rows: &[u8; 5], color: u8) {
-        // SAFETY: the text guards prove the five rows and three columns fit.
-        unsafe { fast_cell_glyph(row as u8, x as u8, rows.as_ptr(), color) };
-    }
-}
 
 /// Decode packed VIC bytes of one band back to pixel colors (bits 0-3);
 /// `background` is the colour code 0 shows (`$D021`).

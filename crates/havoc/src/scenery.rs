@@ -7,21 +7,13 @@ use crate::{GeometrySink, Vec3, EXTERIOR_TERRAIN};
 mod cave_tests;
 mod space;
 
-/// Native scenery always writes the renderer's bounded staging buffer. Keeping
-/// that type concrete also keeps the opaque tail ABI to two thin references.
-/// Host captures retain the same geometry API through their trait object.
-#[cfg(target_arch = "mos")]
-pub type SceneSink<'a> = crate::render::SceneryStage<'a>;
-#[cfg(not(target_arch = "mos"))]
 pub type SceneSink<'a> = dyn GeometrySink + 'a;
 
 pub(crate) const BACKDROP_CAMERA_Y: i16 = 40;
-#[cfg_attr(target_arch = "mos", link_section = ".tables.scenery_data")]
 pub(crate) static SKY_COLORS: [u8; TERRESTRIAL_THEMES] = [14, 8, 11, 6, 0, 12, 8, 11, 6, 6, 10, 6];
 
 /// Frame setup selects this color while the SCENERY overlay is loaded.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_extra")]
 pub fn sky_color(theme: u8, transition: Option<(u8, u16)>) -> u8 {
     if theme >= crate::assets::FIRST_ORBITAL_THEME {
         return 0;
@@ -100,7 +92,6 @@ struct Row {
 
 #[inline(never)]
 // Standalone arithmetic uses resident table space to keep SCENERY bounded.
-#[cfg_attr(target_arch = "mos", link_section = ".tables.scenery_weight")]
 fn weight(elapsed: u16) -> i16 {
     if elapsed >= 399 {
         256
@@ -110,31 +101,24 @@ fn weight(elapsed: u16) -> i16 {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_aux")]
 fn blend(a: i16, b: i16, amount: i16) -> i16 {
     a + crate::math::mul_q8(b - a, amount)
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_aux")]
 pub(crate) fn terrain_palette(style: u8) -> u16 {
     TERRAIN_PALETTES[style as usize]
 }
 
 // These small, immutable lookups use resident table space instead of being
 // transferred with every scenery frame. The linker checks their shared budget.
-#[cfg_attr(target_arch = "mos", link_section = ".tables.scenery_data")]
 static TERRAIN_PALETTES: [u16; TERRESTRIAL_THEMES] = [
     0x0d05, 0x080c, 0x060c, 0x0c0b, 0x060b, 0x0b0f, 0x0908, 0x020c, 0x0e0b, 0x0b09, 0x0908, 0x0b09,
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".tables.scenery_data")]
 static GROUND_COLORS: [u8; TERRESTRIAL_THEMES] = [5, 9, 12, 14, 6, 11, 11, 12, 14, 12, 9, 14];
-#[cfg_attr(target_arch = "mos", link_section = ".tables.scenery_data")]
 static GROUND_SHADES: [u8; TERRESTRIAL_THEMES] = [13, 11, 11, 6, 14, 12, 12, 15, 15, 9, 2, 15];
 static PROFILE: [u8; 16] = [0, 1, 3, 2, 1, 0, 2, 4, 3, 1, 0, 1, 2, 4, 2, 1];
-#[cfg_attr(target_arch = "mos", link_section = ".tables.scenery_data")]
 static HEIGHT_BASE: [i16; TERRESTRIAL_THEMES] = [-105, 96, -105, -105, -70, -80, -60, -40, -90, -100, 72, -105];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.data")]
 static HEIGHT_RISE: [u8; TERRESTRIAL_THEMES * 5] = [
     0, 32, 64, 96, 128, // lowland
     0, 16, 32, 48, 64, // canyon
@@ -151,7 +135,6 @@ static HEIGHT_RISE: [u8; TERRESTRIAL_THEMES * 5] = [
 ];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_extra")]
 pub(crate) fn terrain_height(row: u16, right: bool, style: u8) -> i16 {
     let phase = row.wrapping_add(if right { 7 } else { 0 });
     let height = PROFILE[(phase & 15) as usize];
@@ -163,7 +146,6 @@ pub(crate) fn terrain_height(row: u16, right: bool, style: u8) -> i16 {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 fn row_at(row: u16, start: u16, info: &StageInfo, legacy: bool) -> Row {
     let tick = row * 64;
     let mut from = info.theme;
@@ -210,7 +192,6 @@ fn row_at(row: u16, start: u16, info: &StageInfo, legacy: bool) -> Row {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 fn triangle(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8, camera_y: i16) {
     for point in &mut points {
         point.y = point.y.saturating_sub(camera_y);
@@ -227,7 +208,6 @@ fn triangle(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8, camera_y
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 fn strip(
     sink: &mut SceneSink<'_>,
     x0: [i16; 2],
@@ -281,7 +261,6 @@ fn strip(
 // Keep both sides in one native body. Inlining this sizeable strip setup into
 // the two-element side loop duplicates its branch and argument-marshalling code.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_extra")]
 fn emit_side(
     sink: &mut SceneSink<'_>,
     first: &Row,
@@ -352,7 +331,6 @@ fn emit_side(
 /// the crossing's elapsed units), so the scenery scrolls on every tick of a
 /// game that ticks faster than the rail counts; always 0 at 50 Hz.
 #[inline(always)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 #[allow(clippy::too_many_arguments)]
 pub fn emit(
     sink: &mut SceneSink<'_>,
@@ -387,7 +365,6 @@ pub fn emit(
 /// Move the clock by complete terrain periods. Heights repeat every sixteen
 /// rows and alternating floor shades every two, so this preserves old pixels.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_aux")]
 fn stage_origin(section: u8, legacy: bool) -> u16 {
     if section == 0 {
         0
@@ -397,7 +374,6 @@ fn stage_origin(section: u8, legacy: bool) -> u16 {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: i16) {
     let Decoration {
         scene_ticks: local,
@@ -460,7 +436,6 @@ fn land(sink: &mut SceneSink<'_>, context: &Decoration, drop: i16) {
 /// Ordinary crossings morph their backdrop. A cave has a separate entrance
 /// silhouette, so rock never turns into a cloud or collapses into a mountain.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 fn backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: u16, drop: i16) {
     let transition = elapsed < 400 && info.next_theme < crate::assets::FIRST_ORBITAL_THEME;
     if transition && (info.theme == 4 || info.next_theme == 4) && elapsed > 0 && elapsed < 399 {
@@ -494,7 +469,6 @@ fn backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: u16, drop: i16)
 
 // The same luminance steps as the victory fade, reversed for daylight beyond
 // the cave. Keep the small table in SCENERY: victory GEOMETRY is not loaded here.
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_extra.data")]
 static CAVE_LIGHT: [[u8; 16]; 5] = [
     [0, 11, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0],
     [0, 11, 0, 11, 0, 0, 0, 11, 0, 0, 11, 0, 0, 0, 0, 0],
@@ -504,7 +478,6 @@ static CAVE_LIGHT: [[u8; 16]; 5] = [
 ];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_extra")]
 fn cave_light(color: u8, elapsed: u16) -> u8 {
     if elapsed == 0 {
         0
@@ -521,7 +494,6 @@ fn cave_light(color: u8, elapsed: u16) -> u8 {
 /// These helpers occupy retired pixel workspace, keeping the composed
 /// scenery images inside their existing execution window.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_aux")]
 fn cave_pose(points: &mut [Vec3; 3], elapsed: u16, entering: bool) {
     let amount = weight(elapsed);
     let scale = if entering {
@@ -543,7 +515,6 @@ fn cave_pose(points: &mut [Vec3; 3], elapsed: u16, entering: bool) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery_aux")]
 fn far_backdrop_face(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8) {
     // Double both position and replay parallax. Projection stays identical,
     // while even the outdoor horizon sorts behind the farthest crystal.
@@ -562,7 +533,6 @@ fn far_backdrop_face(sink: &mut SceneSink<'_>, mut points: [Vec3; 3], color: u8)
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 fn cave_backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: u16) {
     let entering = info.next_theme == 4;
     let outside = if entering {
@@ -621,7 +591,6 @@ fn cave_backdrop(sink: &mut SceneSink<'_>, info: &StageInfo, elapsed: u16) {
     }
 }
 
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.data")]
 pub(crate) static HORIZON_COLORS: [[u8; 2]; TERRESTRIAL_THEMES] = [
     [15, 6],
     [12, 11],
@@ -636,7 +605,6 @@ pub(crate) static HORIZON_COLORS: [[u8; 2]; TERRESTRIAL_THEMES] = [
     [8, 2],
     [10, 4],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.data")]
 pub(crate) static CLOUD_COLORS: [[u8; 2]; TERRESTRIAL_THEMES] = [
     [1, 15],
     [7, 10],
@@ -651,7 +619,6 @@ pub(crate) static CLOUD_COLORS: [[u8; 2]; TERRESTRIAL_THEMES] = [
     [7, 15],
     [1, 15],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.data")]
 #[rustfmt::skip]
 pub(crate) static HORIZONS: [[[i8; 2]; 15]; TERRESTRIAL_THEMES] = [
     [[-88, -34], [-67, 25], [-43, -34], [-88, -34], [-41, 17], [-16, -34], [-32, -34], [28, 16], [52, -34], [1, -34], [61, 16], [88, -34], [62, -34], [87, 16], [88, -34]],
@@ -669,7 +636,6 @@ pub(crate) static HORIZONS: [[[i8; 2]; 15]; TERRESTRIAL_THEMES] = [
     [[-88, -34], [-83, 17], [-59, -34], [-88, -34], [-57, 3], [3, -34], [-33, -34], [27, 3], [87, -34], [-7, -34], [53, 8], [88, -34], [19, -34], [79, 36], [88, -34]],
     [[-88, -34], [-70, 21], [-10, -34], [-88, -34], [-44, 5], [16, -34], [-74, -34], [-14, 20], [46, -34], [-15, -34], [45, 9], [88, -34], [11, -34], [71, 3], [88, -34]],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.data")]
 pub(crate) static CLOUD_CENTERS: [[[i8; 3]; 3]; TERRESTRIAL_THEMES] = [
     [[-70, 48, 96], [-85, 109, 112], [99, 65, 127]],
     [[-56, 91, 96], [-34, 109, 112], [32, 70, 127]],
@@ -684,7 +650,6 @@ pub(crate) static CLOUD_CENTERS: [[[i8; 3]; 3]; TERRESTRIAL_THEMES] = [
     [[-62, 54, 96], [-76, 109, 112], [43, 70, 127]],
     [[-60, 59, 96], [11, 95, 112], [95, 87, 127]],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.data")]
 pub(crate) static CLOUD_OUTLINES: [[[i8; 2]; 5]; TERRESTRIAL_THEMES] = [
     [[-18, 0], [-11, 11], [4, 16], [18, 1], [14, -8]],
     [[-18, 0], [-11, 11], [4, 16], [18, 1], [14, -8]],
@@ -703,7 +668,6 @@ pub(crate) static CLOUD_OUTLINES: [[[i8; 2]; 5]; TERRESTRIAL_THEMES] = [
 ];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 pub(crate) fn backdrop_face(section: u8, face: u8) -> ([Vec3; 3], u8) {
     let theme = section as usize;
     // Retain checked entry bounds before forming compact table addresses. The
@@ -810,16 +774,7 @@ impl Decoration {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
 fn decoration(sink: &mut SceneSink<'_>, context: &Decoration) {
-    #[cfg(target_arch = "mos")]
-    unsafe {
-        extern "Rust" {
-            fn scenic_decoration(sink: &mut SceneSink<'_>, context: &Decoration);
-        }
-        scenic_decoration(sink, context);
-    }
-    #[cfg(not(target_arch = "mos"))]
     {
         if context.info.theme >= crate::assets::FIRST_ORBITAL_THEME {
             let theme = if context.elapsed >= 200 && context.elapsed < 400 {
@@ -847,25 +802,18 @@ fn decoration(sink: &mut SceneSink<'_>, context: &Decoration) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.wildlife.entry")]
 pub fn scenic_wildlife(sink: &mut SceneSink<'_>, context: &Decoration) {
     wildlife(sink, context);
 }
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.transport.entry")]
 pub fn scenic_transport(sink: &mut SceneSink<'_>, context: &Decoration) {
     transport(sink, context.elapsed, context.camera_y);
 }
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", no_mangle)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.meteors.entry")]
 pub fn scenic_meteors(sink: &mut SceneSink<'_>, context: &Decoration) {
     meteors(sink, context.elapsed);
 }
 
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.wildlife.data")]
 static CREATURE_POINTS: [[i8; 3]; 25] = [
     [-48, 32, -12],
     [48, 32, -12],
@@ -893,7 +841,6 @@ static CREATURE_POINTS: [[i8; 3]; 25] = [
     [89, 104, -8],
     [87, 106, -8],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.wildlife.data")]
 static CREATURE_FACES: [[u8; 4]; 12] = [
     [0, 2, 1, 0],
     [0, 3, 2, 0],
@@ -910,11 +857,9 @@ static CREATURE_FACES: [[u8; 4]; 12] = [
 ];
 // Layered camera-facing artwork: retain the original facets' mean depths,
 // without tilting their planes away from the camera as the animal crosses.
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.wildlife.data")]
 static CREATURE_DEPTHS: [i8; 12] = [-8, -4, 5, 11, 0, 0, -5, -5, 5, 5, 5, -8];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.wildlife")]
 fn wildlife(sink: &mut SceneSink<'_>, context: &Decoration) {
     let Decoration {
         scene_ticks,
@@ -1031,7 +976,6 @@ fn wildlife(sink: &mut SceneSink<'_>, context: &Decoration) {
     }
 }
 
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.transport.data")]
 static TRANSPORT_POINTS: [[i8; 2]; 20] = [
     [-100, 0],
     [-72, 28],
@@ -1054,7 +998,6 @@ static TRANSPORT_POINTS: [[i8; 2]; 20] = [
     [44, 0],
     [-26, 0],
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.transport.data")]
 static TRANSPORT_FACES: [[u8; 4]; 14] = [
     [0, 1, 7, 12],
     [1, 2, 7, 15],
@@ -1073,7 +1016,6 @@ static TRANSPORT_FACES: [[u8; 4]; 14] = [
 ];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.transport")]
 fn transport(sink: &mut SceneSink<'_>, elapsed: u16, camera_y: i16) {
     // At both boundaries the entire craft (including its broad hull) is beyond
     // the viewport. The camera passes beneath it during the central four seconds.
@@ -1181,7 +1123,6 @@ fn transport(sink: &mut SceneSink<'_>, elapsed: u16, camera_y: i16) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.meteors")]
 fn meteors(sink: &mut SceneSink<'_>, elapsed: u16) {
     for (index, start) in crate::transition::METEOR_STARTS.iter().enumerate() {
         let age = elapsed.wrapping_sub(*start);

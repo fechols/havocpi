@@ -116,11 +116,7 @@ const fn programs(left: u8, right: u8) -> u8 {
 }
 // The native kernel (target-c64/asm/sfx.S) indexes these tables by effect,
 // program and note; keep the exported names and the layouts asserted below.
-#[cfg_attr(target_arch = "mos", link_section = ".sfx_patches")]
-#[cfg_attr(target_arch = "mos", export_name = "sfx_frequencies")]
 pub(super) static FREQUENCIES: [[u16; 2]; FREQUENCY_SLOTS] = frequency_table();
-#[cfg_attr(target_arch = "mos", link_section = ".sfx_patches")]
-#[cfg_attr(target_arch = "mos", export_name = "sfx_programs")]
 pub(super) static PROGRAMS: [Program; PROGRAM_COUNT] = [
     // 0 cannon / footstep: the first voice drops a quarter per tick.
     Program {
@@ -254,8 +250,6 @@ pub(super) static PROGRAMS: [Program; PROGRAM_COUNT] = [
         accent: ACCENT_VIBRATO,
     },
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".sfx_patches")]
-#[cfg_attr(target_arch = "mos", export_name = "sfx_patches")]
 pub(super) static PATCHES: [Patch; 21] = [
     // Fire: a D5 pulse dropping a quarter per tick syncs an E4 carrier into
     // a deep "pew"; a two-frame noise click snaps the onset. Dry except the

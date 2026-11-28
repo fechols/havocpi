@@ -36,7 +36,6 @@ pub struct DisplayState {
 
 impl DisplayState {
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     pub fn from_hud(hud: &Hud, frame: u16, fps: Option<u16>) -> Self {
         let mut state = Self {
             score: 0,
@@ -76,7 +75,6 @@ impl DisplayState {
     /// VIC sprite-enable bits. Menus can show the score pair as an FPS chip.
     /// Register helpers execute with the PIXELS overlay loaded.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     pub fn enabled_mask(&self) -> u8 {
         if self.flags & COCKPIT != 0 {
             0xff
@@ -89,7 +87,6 @@ impl DisplayState {
 
     /// Both sprites in a corner use this individual VIC palette colour.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     pub fn accent(&self, corner: u8) -> u8 {
         match corner {
             0 => 3,
@@ -106,7 +103,6 @@ impl DisplayState {
     /// Dirty corner bits (0..3), including newly visible corners. Hiding a
     /// corner needs only an enable-register change, never an image rewrite.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     pub fn changed_corners(&self, previous: Option<&Self>) -> u8 {
         let visible = if self.flags & COCKPIT != 0 {
             15
@@ -143,7 +139,6 @@ impl DisplayState {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels_aux")]
 fn meter(value: u8, width: u8, maximum: u16) -> u8 {
     let mut remaining = value as u16 * width as u16;
     let mut length = 0;
@@ -175,13 +170,11 @@ impl Surface for [u8; 128] {
 }
 
 // Keep labels with the swapped pixel code, not resident RAM.
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels.data")]
 static LABELS: [u8; 27] = *b"SCORESHIELDCHARGEHOMINGLIFE";
 
 /// Encode the left and right sprite into two consecutive 64-byte blocks.
 /// Their final padding bytes remain zero. Invalid or hidden corners are clear.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub fn render_corner(corner: u8, state: &DisplayState, output: &mut [u8; 128]) {
     output.fill(0);
     draw_corner(corner, state, output);
@@ -259,7 +252,6 @@ pub fn draw_corner(corner: u8, state: &DisplayState, output: &mut impl Surface) 
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn gauge(output: &mut impl Surface, x: u8, y: u8, width: u8, fill: u8) {
     output.span(x, x + width + 2, y, WHITE);
     output.span(x, x + width + 2, y + 4, WHITE);
@@ -272,7 +264,6 @@ fn gauge(output: &mut impl Surface, x: u8, y: u8, width: u8, fill: u8) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn text(output: &mut impl Surface, x: u8, y: u8, value: &[u8], color: u8) {
     let mut cursor = x;
     for &character in value {
@@ -290,7 +281,6 @@ fn text(output: &mut impl Surface, x: u8, y: u8, value: &[u8], color: u8) {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn pixel(output: &mut [u8; 128], x: u8, y: u8, color: u8) {
     let (base, column) = if x < 12 { (0u8, x) } else { (64u8, x - 12) };
     let index = base + y * 3 + column / 4;

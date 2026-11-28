@@ -109,8 +109,6 @@ const EMPTY_EVENT: AudioEvent = AudioEvent {
 };
 /// Effect priorities by ID, generated from `Effect::priority` for the native
 /// kernel's allocation and queue decisions.
-#[cfg_attr(target_arch = "mos", link_section = ".text.sfx_priorities")]
-#[cfg_attr(target_arch = "mos", export_name = "sfx_priorities")]
 pub static PRIORITIES: [u8; EFFECT_COUNT] = {
     let mut table = [0; EFFECT_COUNT];
     let mut id = 0;
@@ -190,7 +188,6 @@ impl EffectsEngine {
             rotation: 0,
         }
     }
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.audio")]
     #[inline(never)]
     pub fn reset<B: SidBus>(&mut self, bus: &mut B) {
         self.instances = [EMPTY; 8];
@@ -223,7 +220,6 @@ impl EffectsEngine {
         // Only called for indices below event_count, maintained in 0..=8.
         unsafe { *self.events.get_unchecked(index as usize) }
     }
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
     #[inline(never)]
     pub fn cancel_scene_effects(&mut self) {
         let mut i = 0;
@@ -564,7 +560,6 @@ impl EffectsEngine {
 // Rust natively: an external callee would make every SIM caller of
 // Game::sound spill around the call under interprocedural register allocation.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".sfx_helpers")]
 pub(crate) fn queue_events(
     events: &mut [AudioEvent; 8],
     head: u8,

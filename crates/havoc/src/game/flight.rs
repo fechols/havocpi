@@ -60,28 +60,15 @@ impl Flight {
 /// Updates `player.x/y` and `flight`.
 #[inline(always)]
 pub fn step(player: &mut Vec3, flight: &mut Flight, bits: u8, push: i8, rate: Rate) {
-    #[cfg(not(target_arch = "mos"))]
     if rate.inc != BEAT {
         return step_fraction(player, flight, bits, push, rate);
     }
-    #[cfg(target_arch = "mos")]
-    let _ = rate;
-    #[cfg(target_arch = "mos")]
-    unsafe {
-        extern "C" {
-            fn fast_flight_step(bits: u8, push: i8, player: *mut Vec3, flight: *mut Flight);
-        }
-        // The kernel implements this C ABI with caller-saved registers only.
-        fast_flight_step(bits, push, player, flight);
-    }
-    #[cfg(not(target_arch = "mos"))]
     step_reference(player, flight, bits, push);
 }
 
 /// The error's arithmetic shift, computed on its magnitude so both directions
 /// respond alike, and at least one unit while any error remains, so every
 /// lagged state settles exactly on its target instead of drifting below it.
-#[cfg(not(target_arch = "mos"))]
 fn delta(error: i16, shift: u32) -> i16 {
     let magnitude = error.unsigned_abs() >> shift;
     let magnitude = if magnitude == 0 && error != 0 {
@@ -99,7 +86,6 @@ fn delta(error: i16, shift: u32) -> i16 {
 /// havoc2's `(edge − p) × 6/s` velocity clamp: the ship decelerates
 /// exponentially into the wall and reaches it exactly without crossing it.
 /// Only the near side is tested, so the difference always fits i16.
-#[cfg(not(target_arch = "mos"))]
 fn wall(velocity: i16, position: i16, edge: i16) -> i16 {
     if position >= 0 {
         velocity.min((edge.wrapping_sub(position).wrapping_add(7)) >> 3)
@@ -110,7 +96,6 @@ fn wall(velocity: i16, position: i16, edge: i16) -> i16 {
 
 /// One axis: the lagged velocity, the wall and the Q8 position; returns the
 /// velocity change.
-#[cfg(not(target_arch = "mos"))]
 fn axis(position: &mut i16, frac: &mut u8, velocity: &mut i16, target: i16, edge: i16) -> i16 {
     let before = *velocity;
     // 3/16 of the error per tick: a 96 ms time constant, about two thirds of
@@ -128,7 +113,6 @@ fn axis(position: &mut i16, frac: &mut u8, velocity: &mut i16, target: i16, edge
 }
 
 /// Bit-exact host reference of `fast_flight_step`.
-#[cfg(not(target_arch = "mos"))]
 pub fn step_reference(player: &mut Vec3, flight: &mut Flight, bits: u8, push: i8) {
     use super::{BOOST, DOWN, LEFT, RIGHT, UP};
     let dx = (bits & RIGHT != 0) as i16 - (bits & LEFT != 0) as i16;
@@ -175,16 +159,12 @@ pub fn step_reference(player: &mut Vec3, flight: &mut Flight, bits: u8, push: i8
 /// beat (1 - (13/16)^(5/12) a tick), attitude 1/4 a beat, and the wall lets
 /// the ship close 1/8 of the gap a beat, which bounds its per-beat velocity
 /// at 12/5 of (1 - (7/8)^(5/12)) of the gap.
-#[cfg(not(target_arch = "mos"))]
 const VELOCITY_SHARE: u32 = 5431;
-#[cfg(not(target_arch = "mos"))]
 const ATTITUDE_SHARE: u32 = 7404;
-#[cfg(not(target_arch = "mos"))]
 const WALL_SHARE: i32 = 8513;
 
 /// `delta` for a tick shorter than a beat: `share` of the error, and at least
 /// one unit while any remains.
-#[cfg(not(target_arch = "mos"))]
 fn close(error: i16, share: u32) -> i16 {
     let magnitude = ((error.unsigned_abs() as u32 * share) >> 16) as i16;
     let magnitude = if magnitude == 0 && error != 0 { 1 } else { magnitude };
@@ -194,7 +174,6 @@ fn close(error: i16, share: u32) -> i16 {
 /// `axis` for a tick shorter than a beat. The velocity stays in Q8 units per
 /// beat (the targets and limits are the same numbers); the position takes the
 /// tick's share of it.
-#[cfg(not(target_arch = "mos"))]
 fn axis_fraction(position: &mut i16, frac: &mut u8, velocity: &mut i16, target: i16, edge: i16, rate: Rate) -> i16 {
     let before = *velocity;
     let lagged = before.wrapping_add(close(target.wrapping_sub(before), VELOCITY_SHARE));
@@ -212,7 +191,6 @@ fn axis_fraction(position: &mut i16, frac: &mut u8, velocity: &mut i16, target: 
 /// `step_reference` with its lags restated per tick. It cannot be bit-equal
 /// to the 50 Hz model, whose lags truncate per beat; it has the same speeds,
 /// limits and time constants, and settles exactly on the same targets.
-#[cfg(not(target_arch = "mos"))]
 pub fn step_fraction(player: &mut Vec3, flight: &mut Flight, bits: u8, push: i8, rate: Rate) {
     use super::{BOOST, DOWN, LEFT, RIGHT, UP};
     let dx = (bits & RIGHT != 0) as i16 - (bits & LEFT != 0) as i16;

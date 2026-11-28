@@ -28,7 +28,6 @@ impl BossInstance {
     pub(super) fn exposed(&self) -> bool { self.left == 0 && self.right == 0 }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     pub(super) fn part_position(&self, part: u8, divisor: i16) -> Vec3 {
         let shift = if divisor == 1 { 0 } else if divisor == 4 { 2 } else { 3 };
         let side = part < 2;
@@ -65,7 +64,6 @@ impl Game {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     pub(super) fn boss_health(&self) -> u8 {
         if !self.boss_started || self.boss_defeated { return 0; }
         let mut hp = 0u16;
@@ -78,7 +76,6 @@ impl Game {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     pub(super) fn split_destination(phase: u8, slot: usize) -> Vec3 {
         Vec3 {
             x: if slot & 1 == 0 { -1 } else { 1 } * if phase == 1 { 74 } else { 55 },
@@ -88,7 +85,6 @@ impl Game {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     pub(super) fn advance_boss_split(&mut self) {
         // Twelfths of a beat left and covered by this tick: the remaining
         // distance is shared evenly, and the last tick lands on the target.
@@ -106,7 +102,6 @@ impl Game {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     pub(super) fn begin_boss_split(&mut self) {
         let parents = [self.bosses[0].pos, self.bosses[1].pos];
         self.boss_phase += 1;
@@ -131,7 +126,6 @@ impl Game {
     /// Consume at most one boss part per projectile, with protected cores
     /// absorbing shots. Wave changes are deferred until the whole damage pass.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub(super) fn hit_boss(&mut self, old_z: i16, shot: &Shot) -> Option<Effect> {
         if !self.boss_started || self.boss_defeated || self.boss_split_ticks != 0 { return None; }
         let shift = self.boss_scale_shift();
@@ -160,7 +154,6 @@ impl Game {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     pub(super) fn check_boss_death(&mut self) {
         if self.boss_defeated || self.boss_split_ticks != 0
             || self.bosses[..self.boss_count()].iter().any(|boss| boss.core != 0) { return; }

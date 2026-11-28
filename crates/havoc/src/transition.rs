@@ -2,7 +2,6 @@
 //! this small clock follows rendered scenery and never replays a missed burst.
 use crate::audio::{AudioEvent, Effect};
 
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.data")]
 pub static METEOR_STARTS: [u16; 8] = [100, 140, 170, 200, 230, 260, 290, 300];
 pub const METEOR_DURATION: u16 = 80;
 const CUE_WINDOW: u16 = 12;
@@ -133,7 +132,6 @@ impl Cue {
 
 // Each scene's slice is sorted by onset, so later entries replace older cues
 // on the same lane without a queue or a second clock in the interrupt.
-#[cfg_attr(target_arch = "mos", link_section = ".phase.scenery.data")]
 static CUES: [Cue; 34] = [
     bird(117, 0),
     footstep(130),
@@ -195,7 +193,6 @@ impl TransitionAudio {
     /// Inspect a completed simulation frame. Old or identical timestamps do not
     /// retrigger; a forward seek retains only a recent cue on each stereo lane.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
     pub fn update(&mut self, progress: Option<(u8, u16)>) -> SceneCues {
         let mut output = SceneCues {
             cancel: false,

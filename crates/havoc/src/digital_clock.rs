@@ -11,7 +11,6 @@ const MAX_TICKS: u32 = 262_144;
 /// Private division avoids pulling the SDK's large generic divmod helper into
 /// resident RAM. No multiplication, division or variable-width shift is used.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.audio")]
 pub fn quotient_remainder(mut numerator: u32, denominator: u32) -> (u32, u32) {
     if denominator == 0 {
         return (u32::MAX, numerator);
@@ -54,7 +53,6 @@ impl SampleClock {
     /// Bounds cover both supported bus clocks at the fixed 24 kHz rate and
     /// leave ample room for a faulty initial sampler-divider estimate.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.audio")]
     pub fn calibrate(&mut self, ticks: u32) -> bool {
         if !(250_000..=1_100_000).contains(&ticks) {
             return false;
@@ -66,7 +64,6 @@ impl SampleClock {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.audio")]
     pub fn advance(&mut self, mut ticks: u32) {
         while ticks != 0 {
             let part = ticks.min(MAX_TICKS);
@@ -83,7 +80,6 @@ impl SampleClock {
     /// Both counters lose the same whole-ring multiple, preserving the DMA
     /// address, occupancy and fractional clock phase during indefinite loops.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.audio")]
     pub fn rebase(&mut self, produced: &mut u32) {
         while self.samples >= REBASE_SAMPLES && *produced >= REBASE_SAMPLES {
             self.samples -= REBASE_SAMPLES;

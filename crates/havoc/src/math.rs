@@ -24,16 +24,6 @@ pub fn sin8(a: u8) -> i16 {
 // native body is the quarter-square kernel, exact to the reference below.
 #[inline(never)]
 pub fn mul_q8(a: i16, b: i16) -> i16 {
-    #[cfg(target_arch = "mos")]
-    {
-        extern "C" {
-            fn fast_mul_q8(a: i16, b: i16) -> i16;
-        }
-        // SAFETY: BOOT fills the quarter-square table before any phase runs;
-        // the kernel touches only caller-saved registers.
-        unsafe { fast_mul_q8(a, b) }
-    }
-    #[cfg(not(target_arch = "mos"))]
     {
         ((a as i32 * b as i32) >> 8) as i16
     }
@@ -53,22 +43,7 @@ pub struct RotationMatrix {
 impl RotationMatrix {
     /// Sine/cosine pairs for yaw, pitch and roll, in the kernel's input order.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     pub fn new(yaw: u8, pitch: u8, roll: u8) -> Self {
-        #[cfg(target_arch = "mos")]
-        {
-            extern "C" {
-                fn fast_mesh_matrix_angles(angles: *const [u8; 3], out: *mut [[i16; 3]; 3]);
-            }
-            let mut m = [[0i16; 3]; 3];
-            // SAFETY: the kernel takes the six sin8 values from QUARTER_WAVE
-            // and performs exactly `compose` with the resident product core;
-            // BOOT built its multiply table. It uses the free scratch at
-            // $9300 that no interrupt touches.
-            unsafe { fast_mesh_matrix_angles(&[yaw, pitch, roll], &mut m) };
-            Self { m }
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             Self::compose(&[
                 sin8(yaw),
@@ -110,25 +85,7 @@ impl RotationMatrix {
     /// `shift` is 8 minus the mesh's coordinate shift (plus one for half-size
     /// instances), so the result is in model units. Sums stay below 2^17.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     pub fn apply(&self, v: [i8; 3], shift: u8) -> Vec3 {
-        #[cfg(target_arch = "mos")]
-        {
-            extern "C" {
-                fn fast_rotate_vertex(
-                    vertex: *const [i8; 3],
-                    matrix: *const [[i16; 3]; 3],
-                    out: *mut Vec3,
-                    shift: u8,
-                );
-            }
-            let mut out = Vec3 { x: 0, y: 0, z: 0 };
-            // SAFETY: the kernel performs exactly the host arithmetic below on
-            // the repr(C) matrix and vertex; BOOT built its multiply table.
-            unsafe { fast_rotate_vertex(&v, &self.m, &mut out, shift) };
-            out
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             let dot = |row: &[i16; 3]| -> i16 {
                 let sum = row[0] as i32 * v[0] as i32
@@ -173,16 +130,6 @@ pub fn div_i32(numerator: i32, denominator: i32) -> i32 {
 /// Sixteen restoring steps are faster than the general 32-bit SDK routine.
 #[inline(never)]
 pub fn div_u32_u16(numerator: u32, denominator: u16) -> u16 {
-    #[cfg(target_arch = "mos")]
-    {
-        extern "C" {
-            fn fast_bounded_division(numerator: u32, denominator: u16) -> u16;
-        }
-        // SAFETY: callers prove the nonzero divisor and bounded quotient.
-        // The kernel implements this C ABI and touches only volatile registers.
-        unsafe { fast_bounded_division(numerator, denominator) }
-    }
-    #[cfg(not(target_arch = "mos"))]
     {
         let mut remainder = (numerator >> 16) as u16;
         let mut quotient = numerator as u16;

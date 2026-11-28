@@ -57,7 +57,6 @@ fn firing(a: &Actor, requested: u8) -> u8 {
 // division at every axis. Evaluate each wave before loading its origin to avoid
 // keeping extra coordinates alive across the call on the target.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
 fn movement_wave(phase: u8, divisor: u8) -> i16 {
     sin8(phase) / i16::from(divisor)
 }
@@ -215,7 +214,6 @@ pub(super) unsafe extern "C" fn enemy_carrier(
 /// the divisor opaque avoids expanding constant division in every boss.
 /// Rates are the nonzero, bounded 25/40/45/50-tick attack intervals.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.sim_aux")]
 pub(super) fn boss_pulse(ticks: u16, rate: u8) -> u8 {
     let phase = ticks % (u16::from(rate) * 2);
     if phase == 0 {
@@ -234,17 +232,14 @@ macro_rules! encounter {
     ($entry:ident, $section:literal, $body:literal, $enemy:ident, $boss:expr) => {
         #[no_mangle]
         #[inline(never)]
-        #[cfg_attr(target_arch = "mos", link_section = $section)]
         pub unsafe extern "C" fn $entry(game: *mut (), bank: *const ()) {
             let game = &mut *game.cast::<super::Game>();
             let bank = &*bank.cast::<crate::assets::AssetBank<'_>>();
             #[inline(never)]
-            #[cfg_attr(target_arch = "mos", link_section = $body)]
             unsafe extern "C" fn motion(actor: *mut Actor, player: *const Vec3, slot: u8, rate: Rate) -> u8 {
                 $enemy(actor, player, slot, rate)
             }
             #[inline(never)]
-            #[cfg_attr(target_arch = "mos", link_section = $body)]
             fn boss(game: &mut super::Game) {
                 game.update_boss_for($boss);
             }

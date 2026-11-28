@@ -2,7 +2,6 @@ use super::*;
 
 impl Game {
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry.combat")]
     pub(super) fn render_bosses(
         &self,
         sink: &mut SceneBudget<'_, impl GeometrySink>,

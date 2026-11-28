@@ -139,7 +139,6 @@ pub enum DigitalError {
 /// Target validation uses manifest-generated, bounded extents rather than
 /// performing address arithmetic using untrusted header fields.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.boot")]
 pub fn parse_header(bytes: &[u8], track: Track) -> Result<Metadata, DigitalError> {
     use crate::assets::{checksum, u16_at, u32_at};
     let descriptor = descriptor_startup(track);
@@ -191,7 +190,6 @@ const fn crc_table() -> [u8; 256] {
     }
     table
 }
-#[cfg_attr(target_arch = "mos", link_section = ".phase.audio.crc_table")]
 static CRC8: [u8; 256] = crc_table();
 
 #[inline(always)]

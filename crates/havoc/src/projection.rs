@@ -50,37 +50,17 @@ const _: () = {
     assert!(BAND_ADDRESS + crate::render::BAND_PIXELS <= 0x9300);
 };
 
-/// GEOMETRY temporarily owns the first 640 bytes of the pixel-band workspace.
-/// PIXELS fills the entire band before drawing; the IRQ never accesses it.
-#[cfg(target_arch = "mos")]
-const CACHE: *mut [Entry; 64] = CACHE_ADDRESS as *mut [Entry; 64];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".tables.projection_reset")]
 pub fn begin_frame() {
-    #[cfg(target_arch = "mos")]
-    // SAFETY: GEOMETRY owns this shared workspace until all projection is done.
-    // Reset the previous pixel band's bytes before making cache references.
-    // All fields are integers; z=0 cannot match a near-clipped scene vertex.
-    unsafe {
-        core::ptr::write_bytes(CACHE.cast::<u8>(), 0, CACHE_BYTES);
-    }
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
 pub fn project(point: Vec3) -> (i16, i16) {
-    #[cfg(target_arch = "mos")]
-    // SAFETY: begin_frame initializes the cache before geometry; the IRQ never
-    // accesses it. No reference to a cache entry escapes this function.
-    unsafe {
-        project_cached(&mut *CACHE, point)
-    }
-    #[cfg(not(target_arch = "mos"))]
     project_uncached(point)
 }
 
-#[cfg(any(target_arch = "mos", test))]
+#[cfg(test)]
 #[inline(always)]
 fn project_cached(cache: &mut [Entry; 64], point: Vec3) -> (i16, i16) {
     // Multiplications by 13 and 7 written as shifted adds: same hash, no
@@ -98,17 +78,6 @@ fn project_cached(cache: &mut [Entry; 64], point: Vec3) -> (i16, i16) {
         return (entry.screen[0], entry.screen[1]);
     }
     entry.point = point;
-    #[cfg(target_arch = "mos")]
-    {
-        extern "C" {
-            fn fast_project(point: *const Vec3, out: *mut [i16; 2]);
-        }
-        // SAFETY: the kernel performs exactly project_reference on the
-        // repr(C) point held by the entry and fills its screen pair; BOOT
-        // built its multiply table and PROJECT_X/Y are the resident tables.
-        unsafe { fast_project(&entry.point, &mut entry.screen) };
-    }
-    #[cfg(not(target_arch = "mos"))]
     {
         let (x, y) = project_reference(point);
         entry.screen = [x, y];
@@ -116,7 +85,6 @@ fn project_cached(cache: &mut [Entry; 64], point: Vec3) -> (i16, i16) {
     (entry.screen[0], entry.screen[1])
 }
 
-#[cfg(not(target_arch = "mos"))]
 #[inline(never)]
 fn project_uncached(point: Vec3) -> (i16, i16) {
     #[cfg(any(test, feature = "host-tools"))]
@@ -165,7 +133,6 @@ pub fn set_viewport(view: Option<Viewport>) { VIEWPORT.with(|v| v.set(view)); }
 pub fn viewport() -> Option<Viewport> { VIEWPORT.with(|v| v.get()) }
 
 /// The picture's size in pixels: where triangles are culled.
-#[cfg(not(target_arch = "mos"))]
 pub(crate) fn picture_size() -> (i16, i16) {
     #[cfg(any(test, feature = "host-tools"))]
     if let Some(view) = viewport() {
@@ -175,7 +142,6 @@ pub(crate) fn picture_size() -> (i16, i16) {
 }
 
 /// The projection arithmetic itself; the native build runs it in assembly.
-#[cfg(any(not(target_arch = "mos"), test))]
 fn project_reference(point: Vec3) -> (i16, i16) {
     let mut d = point.z as u16;
     if d == 0 {

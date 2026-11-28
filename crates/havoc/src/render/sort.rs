@@ -3,7 +3,6 @@
 use super::Triangle;
 
 #[repr(C)]
-#[cfg(not(target_arch = "mos"))]
 struct Scratch {
     first: [u8; 256],
     second: [u8; 256],
@@ -13,10 +12,8 @@ struct Scratch {
     saved: Triangle,
 }
 
-#[cfg(not(target_arch = "mos"))]
 const _: [(); 624] = [(); core::mem::size_of::<Scratch>()];
 
-#[cfg(not(target_arch = "mos"))]
 impl Scratch {
     const EMPTY: Self = Self {
         first: [0; 256],
@@ -29,48 +26,14 @@ impl Scratch {
 }
 
 #[inline(always)]
-#[cfg(not(target_arch = "mos"))]
 fn digit(depth: i16, shift: u8) -> usize {
     ((!(depth as u16 ^ 0x8000) >> shift) & 15) as usize
 }
 
-/// The logical scan order of the native sort: commands [prefix, pivot) first
-/// (the foreground), then [0, prefix) (the scenery staged before it), then
-/// the rest. Both zero means emission order. The pivot is modulo 256.
-#[cfg(target_arch = "mos")]
-static mut SORT_SEGMENTS: [u8; 2] = [0; 2];
 
-#[cfg(target_arch = "mos")]
-#[inline(always)]
-pub(super) fn set_segments(prefix: u8, pivot: u8) {
-    // SAFETY: GEOMETRY is the only writer and finish() the only reader, both
-    // on the main thread.
-    unsafe {
-        SORT_SEGMENTS = [prefix, pivot];
-    }
-}
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
 pub(super) fn depth_sort(triangles: &mut [Triangle]) {
-    #[cfg(target_arch = "mos")]
-    {
-        // The kernel leaves the commands in emission order and writes the
-        // sorted order (command index per position) to $7600 for the raster
-        // preparation — also for a single command, whose position 0 it
-        // records; its key tables and buckets use the retired projection
-        // cache and the rest of the pixel band, which PIXELS refills later.
-        // Ties keep the logical order given by the scenery segments.
-        extern "C" {
-            fn fast_depth_sort(triangles: *mut Triangle, count: u16, segments: u16);
-        }
-        unsafe {
-            let segments = u16::from_le_bytes(SORT_SEGMENTS);
-            fast_depth_sort(triangles.as_mut_ptr(), triangles.len() as u16, segments);
-        }
-        // SHADOW is complete; the projection cache is retired until next frame.
-    }
-    #[cfg(not(target_arch = "mos"))]
     {
         if triangles.len() < 2 {
             return;
@@ -81,13 +44,11 @@ pub(super) fn depth_sort(triangles: &mut [Triangle]) {
 }
 
 #[inline(never)]
-#[cfg(not(target_arch = "mos"))]
 fn sort_with_scratch(triangles: &mut [Triangle], scratch: &mut Scratch) {
     sort_indices(triangles, scratch);
     apply_order(triangles, scratch);
 }
 
-#[cfg(not(target_arch = "mos"))]
 fn sort_indices(triangles: &[Triangle], scratch: &mut Scratch) {
     debug_assert!(triangles.len() <= 256);
     let count = triangles.len();
@@ -117,7 +78,6 @@ fn sort_indices(triangles: &[Triangle], scratch: &mut Scratch) {
     }
 }
 
-#[cfg(not(target_arch = "mos"))]
 fn apply_order(triangles: &mut [Triangle], scratch: &mut Scratch) {
     let count = triangles.len();
     // Four passes leave destination->source indices in first. Each command is

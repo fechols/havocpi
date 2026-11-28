@@ -2060,7 +2060,7 @@ fn resident_state_fits_budget() {
     // Host C alignment and its eight-byte pointer add bytes relative to the
     // byte-aligned MOS layout. The native compile-time assertion and ELF
     // audit enforce 768. The 120 Hz `Tempo` exists only on the host.
-    let alignment_padding = if cfg!(target_arch = "mos") { 0 } else { 24 };
+    let alignment_padding = if false { 0 } else { 24 };
     let host_only = core::mem::size_of::<super::Tempo>();
     assert!(
         core::mem::size_of::<Game>() <= 768 + alignment_padding + host_only,

@@ -25,4 +25,4 @@ span-buffer = []
 span-front-to-back = ["span-buffer"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("mos"))'] }
+unexpected_cfgs = "warn"

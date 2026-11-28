@@ -14,7 +14,6 @@ pub(crate) const fn sector_banner_active(mode: Mode, distance: u16) -> bool {
 
 /// The sector panel occupies bands 3-6 for the first 800 playing distance units.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub(crate) fn sector_banner_visible(hud: &Hud) -> bool {
     sector_banner_active(hud.mode, hud.distance)
 }
@@ -22,7 +21,6 @@ pub(crate) fn sector_banner_visible(hud: &Hud) -> bool {
 /// The pause caption: double-height text across the middle of the picture.
 /// Returns whether the band received ink.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub fn draw_paused(band: u8, canvas: &mut impl Canvas) -> bool {
     // Rows 92..108 span bands 11 to 13.
     if !(11..=13).contains(&band) {
@@ -36,7 +34,6 @@ pub fn draw_paused(band: u8, canvas: &mut impl Canvas) -> bool {
 /// Returns whether any ink reached the band: the packer's row-uniform fast
 /// path is only valid for cells no HUD primitive touched.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub fn draw(band: u8, canvas: &mut impl Canvas, hud: &Hud, frame: u16) -> bool {
     if band >= 25 {
         return false;
@@ -127,7 +124,6 @@ pub fn draw(band: u8, canvas: &mut impl Canvas, hud: &Hud, frame: u16) -> bool {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn music_caption(status: MenuMusicStatus) -> &'static [u8] {
     let index = status as usize;
     // The three-value enum bounds both offsets. Keep the labels and lookup
@@ -139,14 +135,11 @@ fn music_caption(status: MenuMusicStatus) -> &'static [u8] {
     }
 }
 
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels.data")]
 static MUSIC_CAPTIONS: [u8; 79] = *b"NOW PLAYING TITLE MUSIC...\
 NOW PLAYING SOUNDTRACK...NOW PLAYING VICTORY MUSIC...";
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels.data")]
 static MUSIC_CAPTION_OFFSETS: [u8; 4] = [0, 26, 51, 79];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn victory(band: u8, canvas: &mut impl Canvas, hud: &Hud, frame: u16) -> bool {
     if hud.victory_ticks < REVEAL_TICKS {
         return false;
@@ -171,7 +164,6 @@ fn victory(band: u8, canvas: &mut impl Canvas, hud: &Hud, frame: u16) -> bool {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn title(band: u8, canvas: &mut impl Canvas, frame: u16, story_mode: bool) -> bool {
     // Keep the center open so the original Kestrel model remains visible.
     if band == 0 || (9..16).contains(&band) {
@@ -208,7 +200,6 @@ fn title(band: u8, canvas: &mut impl Canvas, frame: u16, story_mode: bool) -> bo
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels_aux")]
 fn section_name(section: u8) -> &'static [u8] {
     let index = section.min(SEGMENT_COUNT - 1) as usize;
     // The bounded index selects two monotonically increasing authored offsets.
@@ -222,17 +213,14 @@ fn section_name(section: u8) -> &'static [u8] {
 
 // Byte offsets avoid eighteen native four-byte slice descriptors. PIXELS owns
 // both tables; keep the strings in its prefix so the helper tail stays bounded.
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels.data")]
 static SECTOR_NAMES: [u8; 228] = *b"LOWLAND APPROACHCRYSTAL CAVEIRON CANYONCANYON GATE\
 ASHEN WASTESFOUNDRY BELTFORTRESS RUNCITADEL CORESTORM FRONTMETEOR REACH\
 CARRIER COASTCARRIER ASSAULTASTEROID BELTSHATTERED MOONSHIP GRAVEYARD\
 ORBITAL SHIPYARDSPACE CARRIERJUMP GATE";
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels_aux.data")]
 static SECTOR_OFFSETS: [u8; SEGMENT_COUNT as usize + 1] = [
     0, 16, 28, 39, 50, 62, 74, 86, 98, 109, 121, 134, 149, 162, 176, 190, 206, 219, 228,
 ];
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn blink(frame: u16) -> u8 {
     if frame & 16 == 0 {
         1
@@ -242,7 +230,6 @@ fn blink(frame: u16) -> u8 {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels_aux")]
 fn centered(band: u8, canvas: &mut impl Canvas, y: i16, text: &[u8], color: u8) {
     draw_text(
         band,
@@ -255,14 +242,12 @@ fn centered(band: u8, canvas: &mut impl Canvas, y: i16, text: &[u8], color: u8) 
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn centered_scaled(band: u8, canvas: &mut impl Canvas, y: i16, text: &[u8], color: u8, scale: u8) {
     let width = (text.len() as i16 * 4 - 1) * scale as i16;
     draw_text_scaled(band, canvas, (160 - width) / 2, y, text, color, scale);
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn panel(band: u8, canvas: &mut impl Canvas, x: i16, y: i16, width: i16, height: i16, border: u8) {
     rect(band, canvas, x, y, width, height, 0);
     rect(band, canvas, x, y, width, 1, border | HUD_INK);
@@ -270,7 +255,6 @@ fn panel(band: u8, canvas: &mut impl Canvas, x: i16, y: i16, width: i16, height:
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn rect(band: u8, canvas: &mut impl Canvas, x: i16, y: i16, width: i16, height: i16, color: u8) {
     let band_y = band as i16 * 8;
     let left = x.clamp(0, 160) as usize;
@@ -284,7 +268,6 @@ fn rect(band: u8, canvas: &mut impl Canvas, x: i16, y: i16, width: i16, height: 
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub(crate) fn digits(units: u16, output: &mut [u8; 6]) {
     // A score of u units is 25u = 100q + 25r points (u = 4q + r): print q,
     // then "00", "25", "50" or "75", all in 16-bit arithmetic. Saturation
@@ -310,7 +293,6 @@ pub(crate) fn digits(units: u16, output: &mut [u8; 6]) {
 
 /// "SCORE " and the six-digit score, for the game-over and victory screens.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 fn score_line(units: u16) -> [u8; 12] {
     let mut value = [0; 6];
     digits(units, &mut value);
@@ -324,7 +306,6 @@ pub(crate) const SCORE_DISPLAY_UNITS: u16 = 40_000;
 
 /// Two decimal places for the life counter, with a blank leading zero.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
 pub(crate) fn life_digits(value: u8) -> [u8; 2] {
     let mut units = value.min(99);
     let mut tens = b'0';

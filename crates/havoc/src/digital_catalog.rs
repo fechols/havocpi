@@ -478,9 +478,7 @@ const TRACK_DESCRIPTORS: [Descriptor; 21] = [
         },
     },
 ];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.audio.data")]
 static TRACK_DATA: [Descriptor; 21] = TRACK_DESCRIPTORS;
-#[cfg_attr(target_arch = "mos", link_section = ".phase.boot.data")]
 static BOOT_DATA: [Descriptor; 21] = TRACK_DESCRIPTORS;
 #[inline(always)]
 pub fn descriptor_startup(track: Track) -> &'static Descriptor { &BOOT_DATA[track as usize] }
@@ -488,12 +486,10 @@ pub fn descriptor_startup(track: Track) -> &'static Descriptor { &BOOT_DATA[trac
 pub fn descriptor(track: Track) -> &'static Descriptor {
     &TRACK_DATA[track as usize]
 }
-#[cfg_attr(target_arch = "mos", link_section = ".phase.audio.data")]
 static CUE_TRACKS: [Track; 21] = [Track::HammondRocker, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::MissionFailed, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash, Track::GalacticDash];
 #[inline(always)]
 pub fn track_for_cue(cue: crate::audio::MusicState) -> Track { CUE_TRACKS[cue as usize] }
 pub const STAGE_COUNT: usize = 18;
-#[cfg_attr(target_arch = "mos", link_section = ".phase.audio.data")]
 static STAGE_TRACKS: [u8; STAGE_COUNT] = [3, 4, 5, 6, 7, 8, 9, 17, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20];
 #[inline(always)]
 pub fn track_for_scene(cue: crate::audio::MusicState, stage: u8) -> Track {
@@ -505,7 +501,6 @@ pub fn track_for_scene(cue: crate::audio::MusicState, stage: u8) -> Track {
     }
     track_for_cue(cue)
 }
-#[cfg_attr(target_arch = "mos", link_section = ".phase.audio.data")]
 static DIRECTORY: [u8; DIRECTORY_BYTES] = [68, 77, 67, 49, 2, 21, 21, 16, 144, 1, 18, 0, 0, 0, 136, 95, 0, 1, 128, 62, 144, 1, 8, 0, 213, 221, 15, 0, 251, 172, 41, 119, 0, 2, 32, 78, 112, 223, 23, 0, 111, 255, 52, 0, 147, 64, 88, 154, 0, 1, 128, 62, 224, 222, 76, 0, 253, 60, 9, 0, 150, 99, 195, 138, 0, 1, 128, 62, 224, 27, 86, 0, 249, 42, 9, 0, 204, 9, 247, 245, 0, 1, 128, 62, 224, 70, 95, 0, 63, 66, 9, 0, 41, 8, 14, 67, 0, 1, 128, 62, 32, 137, 104, 0, 209, 76, 9, 0, 111, 156, 163, 194, 0, 1, 128, 62, 0, 214, 113, 0, 10, 44, 9, 0, 222, 26, 109, 29, 0, 1, 128, 62, 16, 2, 123, 0, 152, 108, 9, 0, 70, 113, 101, 76, 0, 1, 128, 62, 176, 110, 132, 0, 209, 76, 9, 0, 166, 165, 163, 194, 0, 1, 128, 62, 144, 187, 141, 0, 26, 45, 9, 0, 185, 154, 226, 69, 0, 1, 128, 62, 176, 232, 150, 0, 140, 53, 9, 0, 24, 59, 141, 116, 0, 1, 128, 62, 64, 30, 160, 0, 46, 65, 9, 0, 208, 252, 152, 27, 0, 1, 128, 62, 112, 95, 169, 0, 10, 44, 9, 0, 69, 243, 109, 29, 0, 1, 128, 62, 128, 139, 178, 0, 193, 75, 9, 0, 209, 108, 46, 154, 0, 1, 128, 62, 80, 215, 187, 0, 233, 114, 9, 0, 84, 179, 37, 44, 0, 1, 128, 62, 64, 74, 197, 0, 39, 64, 10, 0, 236, 86, 23, 82, 0, 1, 128, 62, 112, 138, 207, 0, 185, 111, 9, 0, 76, 238, 196, 180, 0, 1, 128, 62, 48, 250, 216, 0, 176, 74, 9, 0, 248, 22, 184, 115, 0, 1, 128, 62, 224, 68, 226, 0, 46, 65, 9, 0, 74, 105, 152, 27, 0, 1, 128, 62, 16, 134, 235, 0, 63, 66, 9, 0, 75, 116, 14, 67, 0, 1, 128, 62, 80, 200, 244, 0, 172, 55, 9, 0, 66, 118, 120, 196, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 17, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 #[inline(always)]
 pub fn catalog_directory() -> &'static [u8; DIRECTORY_BYTES] { &DIRECTORY }

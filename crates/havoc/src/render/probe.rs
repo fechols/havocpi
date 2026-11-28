@@ -20,7 +20,6 @@ impl PlayerPixelProbe {
     };
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
     pub fn new(points: [Option<(i16, i16)>; 3]) -> Self {
         let mut probe = Self::EMPTY;
         for (slot, point) in points.iter().enumerate() {
@@ -49,7 +48,6 @@ impl PlayerPixelProbe {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
     pub(super) fn triangle(&mut self, head: &RasterHead, tail: &RasterTail) {
         for i in 0..self.count as usize {
             if self.covered & self.aliases[i] != 0 {
@@ -71,7 +69,7 @@ impl PlayerPixelProbe {
                 (short, long)
             };
             // The target preparation pre-biases positions; host heads are raw.
-            let bias = if cfg!(target_arch = "mos") { 0 } else { 32767 };
+            let bias = if false { 0 } else { 32767 };
             let first = left.wrapping_add(bias) >> 16;
             let end = right.wrapping_add(bias) >> 16;
             // x is in bounds, so comparing unclamped endpoints is equivalent.
@@ -85,7 +83,6 @@ impl PlayerPixelProbe {
 /// Exact signed Q16 step times a byte row offset. Bounded eight-bit work;
 /// avoids the target's general 32x32 multiply and does not alter raster heads.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
 fn advance(mut start: i32, mut step: i32, mut rows: u8) -> i32 {
     while rows != 0 {
         if rows & 1 != 0 {

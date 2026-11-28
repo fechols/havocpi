@@ -4,7 +4,6 @@ pub const DISTANCE: i16 = 512;
 pub const COLOR: u8 = 1;
 
 /// One native 320x200 pixel at sprite-local (12,10), with transparent padding.
-#[cfg_attr(target_arch = "mos", link_section = ".phase.boot.data")]
 pub static IMAGE: [u8; 64] = {
     let mut image = [0; 64];
     image[31] = 0x08;

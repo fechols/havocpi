@@ -85,7 +85,6 @@ const BOOST_ACTIVE: u8 = 128;
 
 // Per-level switches compile into three bytes. Shadow ink is selected separately
 // by shadow_color so the Space Carrier can contrast with its gray deck.
-#[cfg_attr(target_arch = "mos", link_section = ".tables.shadow_levels")]
 static SHADOW_LEVELS: [u8; 3] = {
     #[rustfmt::skip]
     const LEVELS: [bool; assets::SEGMENT_COUNT as usize] = [
@@ -127,16 +126,10 @@ use rate::Rate;
 use flight::Flight;
 use math::swept_z;
 
-#[cfg(target_arch = "mos")]
-extern "C" {
-    fn terminal_step(game: *mut (), bank: *const ());
-    fn encounter_step(game: *mut (), bank: *const ());
-}
 
 /// Terminal simulation replaces the level-specific enemy tail on the C64.
 #[no_mangle]
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.terminal.entry")]
 pub unsafe extern "C" fn game_terminal(game: *mut (), bank: *const ()) {
     (*(game as *mut Game)).tick_nonplaying(&*bank.cast::<AssetBank<'_>>());
 }
@@ -184,7 +177,6 @@ pub enum MenuMusicStatus {
     Victory,
 }
 
-#[cfg_attr(target_arch = "mos", link_section = ".phase.pixels.data")]
 static MENU_TRACK_NEIGHBORS: [[crate::digital::Track; crate::digital::Track::ALL.len()]; 2] =
     crate::digital::SOUNDTRACK_NEIGHBORS;
 
@@ -324,7 +316,6 @@ impl Controls {
         self.cached_charge
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn computed_charge(&self) -> u8 {
         if self.bits & FIRE != 0 {
             return 0;
@@ -339,7 +330,6 @@ impl Controls {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn sample(&mut self, input: InputSample) {
         let old = self.bits;
         let pressed = input.pressed | (input.bits & !old);
@@ -406,7 +396,6 @@ impl Controls {
         self.cached_charge = self.computed_charge();
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn clear_pending(&mut self) {
         self.flags &= FIRE_ARMED | LEFT_ARMED | RIGHT_ARMED | BOOST_ACTIVE;
         self.roll_pending = 0;
@@ -582,13 +571,11 @@ pub struct Game {
     // Adds only boosted travel to the continuous dust clock, never combat time.
     extra_travel_ticks: u16,
     /// The 120 Hz game's state; the C64 ticks at 50 Hz and has none.
-    #[cfg(not(target_arch = "mos"))]
     tempo: Tempo,
 }
 
 /// The state a game ticking faster than its 50 Hz beat needs (`rate`), kept
 /// apart so the C64's resident `Game` stays exactly the original.
-#[cfg(not(target_arch = "mos"))]
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 #[repr(C)]
@@ -607,7 +594,6 @@ struct Tempo {
     /// The actor slots filled during the current tick (`actor_rate`).
     newborn: u16,
 }
-#[cfg(not(target_arch = "mos"))]
 impl Tempo {
     const NEW: Self =
         Self { fast: false, phase: 0, rail_fine: 0, travel_fine: 0, explosion_born: [0; 6], newborn: 0 };
@@ -638,8 +624,6 @@ const _: () = {
     assert!(offset_of!(Game, mode) >= core::mem::size_of::<Ship>());
 };
 
-#[cfg(target_arch = "mos")]
-const _: () = assert!(core::mem::size_of::<Game>() <= 768);
 
 impl Default for Game {
     fn default() -> Self {
@@ -677,7 +661,6 @@ impl Game {
             damage_feedback_tick: 0,
             boost_cycle: 0,
             extra_travel_ticks: 0,
-            #[cfg(not(target_arch = "mos"))]
             tempo: Tempo::NEW,
             pickups: [Pickup::EMPTY; 4],
             explosions: [Explosion::EMPTY; 6],
@@ -724,7 +707,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn sample_input(&mut self, input: InputSample) {
         if matches!(self.mode, Mode::Title | Mode::Attract)
             && (input.bits | input.pressed) & INPUT_MASK != 0
@@ -744,31 +726,6 @@ impl Game {
             self.sound(Effect::MissileReady, 0);
         }
     }
-    /// Feed one sample of every device. In menus the devices act as one
-    /// controller and the device that presses fire becomes the first player's.
-    /// In flight each player reads their own device; any other device's fire
-    /// press seats the second player (or returns a retired player to play).
-    #[cfg(target_arch = "mos")]
-    #[inline(never)]
-    #[link_section = ".phase.sim_extra"]
-    pub fn sample_devices(&mut self, sample: &DeviceSample) {
-        // SAFETY: coop.S decides the seats of the one resident Game and stages
-        // each seat's sample in `staged`.
-        let plan = unsafe { coop_route(self, sample) };
-        self.sample_input(self.staged[0]);
-        if plan & 1 != 0 {
-            self.join_ship();
-        }
-        if plan & 2 != 0 {
-            self.swap_seats();
-            if plan & 4 != 0 {
-                self.join_ship();
-            }
-            self.sample_input(self.staged[1]);
-            self.swap_seats();
-        }
-    }
-    #[cfg(not(target_arch = "mos"))]
     pub fn sample_devices(&mut self, sample: &DeviceSample) {
         let ms = sample.ms;
         let first = self.devices & 15;
@@ -819,21 +776,6 @@ impl Game {
             }
         }
     }
-    /// `sample_paused_input` for every seated player's device.
-    #[cfg(target_arch = "mos")]
-    #[inline(never)]
-    #[link_section = ".phase.sim_extra"]
-    pub fn sample_paused_devices(&mut self, bits: &[u8; 3], ms: u16) {
-        // SAFETY: coop.S only reads the seats and the three held bytes.
-        let held = unsafe { coop_held(self, bits) };
-        self.sample_paused_input(held as u8, ms);
-        if self.coop() {
-            self.swap_seats();
-            self.sample_paused_input((held >> 8) as u8, ms);
-            self.swap_seats();
-        }
-    }
-    #[cfg(not(target_arch = "mos"))]
     pub fn sample_paused_devices(&mut self, bits: &[u8; 3], ms: u16) {
         let first = self.devices & 15;
         let held = if first == 0 { bits[0] | bits[1] | bits[2] } else { bits[first as usize - 1] };
@@ -849,16 +791,8 @@ impl Game {
     /// resident, so simulation and the HUD both use it): bring the other
     /// seat's ship to the front (call again to restore), so the second
     /// player's readouts come from the ordinary `hud`.
-    #[cfg_attr(target_arch = "mos", inline(always))]
-    #[cfg_attr(not(target_arch = "mos"), inline(never))]
+    #[inline(never)]
     pub fn swap_seats(&mut self) {
-        #[cfg(target_arch = "mos")]
-        // SAFETY: the native body (coop.S) swaps the same leading bytes of
-        // the one resident Game, whose offsets are checked below.
-        unsafe {
-            coop_swap(self)
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             // SAFETY: `Game` is repr(C) and its leading fields match the
             // repr(C) `Ship` exactly (checked above): both regions are
@@ -916,17 +850,6 @@ impl Game {
     fn reserve_alive(&self) -> bool {
         self.reserve_has_lives() && self.reserve.respawn_ticks == 0
     }
-    /// In co-op, the ship an enemy selected by `select` pursues or aims at:
-    /// odd selections take the second player whenever both ships fly.
-    #[cfg(target_arch = "mos")]
-    #[inline(always)]
-    fn ship_target(&self, select: u8) -> *const Vec3 {
-        // SAFETY: coop.S only reads the resident Game's ship fields (see
-        // `ships_near`) and returns the address of one of its two ship
-        // positions.
-        unsafe { coop_target(select) as *const Vec3 }
-    }
-    #[cfg(not(target_arch = "mos"))]
     fn ship_target(&self, select: u8) -> *const Vec3 {
         let second = self.reserve_alive()
             && (select & 1 != 0 || self.lives == 0 || self.respawn_ticks != 0);
@@ -940,15 +863,6 @@ impl Game {
     /// bit 1: likewise the second ship.
     #[inline(always)]
     fn ships_near(&self, pos: Vec3, radius: u8) -> u8 {
-        #[cfg(target_arch = "mos")]
-        // SAFETY: coop.S reads only the position and the resident Game's
-        // ship fields, which no caller has pending writes to. Unlike
-        // `coop_hit_ships`, the Game pointer is not passed: reloading it
-        // costs ~16 B at each call site in the full SIM overlays.
-        unsafe {
-            coop_near(&pos, radius)
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             ship_near(self.front(), &pos, radius as i16) as u8
                 | (self.coop() && ship_near(&self.reserve, &pos, radius as i16)) as u8 * 2
@@ -962,14 +876,7 @@ impl Game {
     /// Run `action` for the first ship (bit 0 of `ships`) and, swapped into
     /// front, the second (bit 1). Every two-ship operation goes through here.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn each_ship(&mut self, ships: u8, action: unsafe extern "C" fn(&mut Game)) {
-        #[cfg(target_arch = "mos")]
-        // SAFETY: coop.S calls `action` with this (the only) Game.
-        unsafe {
-            coop_each(self, action, ships)
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             // SAFETY: host actions are ordinary Rust functions.
             if ships & 1 != 0 {
@@ -987,33 +894,12 @@ impl Game {
     fn seated(&self) -> u8 {
         1 | self.coop() as u8 * 2
     }
-    /// Damage every ship in `ships` (see `ships_near`) by `hit_amount`; with
-    /// `hit_dodge`, a rolling ship deflects the projectile at `hit_at`.
-    #[cfg(target_arch = "mos")]
-    #[inline(always)]
-    fn hit_ships(&mut self, ships: u8, amount: u8, pos: Vec3, dodge: bool) {
-        debug_assert!(amount < 128);
-        // SAFETY: coop.S damages the ships of the one resident Game.
-        unsafe { coop_hit_ships(self, &pos, ships, amount | (dodge as u8) << 7) }
-    }
-    #[cfg(not(target_arch = "mos"))]
     fn hit_ships(&mut self, ships: u8, amount: u8, pos: Vec3, dodge: bool) {
         self.hit_amount = amount;
         self.hit_at = pos;
         self.hit_dodge = dodge;
         self.each_ship(ships, hit_ship);
     }
-    /// The leading ship has lost its shield. Returns 1 when its partner keeps
-    /// flying, so play continues: the ship returns after a delay, or retires
-    /// without lives. Otherwise 0: both ships wait for the checkpoint, or 2:
-    /// neither ship has a life left.
-    #[cfg(target_arch = "mos")]
-    #[inline(always)]
-    fn ship_down(&mut self) -> u8 {
-        // SAFETY: coop.S updates the seats of the one resident Game.
-        unsafe { coop_ship_down(self) }
-    }
-    #[cfg(not(target_arch = "mos"))]
     fn ship_down(&mut self) -> u8 {
         if self.lives == 0 && self.swapped {
             // A retired second player frees their seat to rejoin later.
@@ -1030,15 +916,6 @@ impl Game {
         }
         1
     }
-    /// Control both seated ships for one tick (when `fly`), then retire this
-    /// tick's gestures. A downed co-op ship waits out its return delay.
-    #[cfg(target_arch = "mos")]
-    #[inline(always)]
-    fn update_ships(&mut self, bank: &AssetBank<'_>, fly: bool) {
-        // SAFETY: coop.S updates the ships of the one resident Game.
-        unsafe { coop_update_ships(self, bank, fly) }
-    }
-    #[cfg(not(target_arch = "mos"))]
     fn update_ships(&mut self, bank: &AssetBank<'_>, fly: bool) {
         self.ship_bank = bank as *const AssetBank<'_> as usize;
         self.each_ship(self.seated(), if fly { fly_ship } else { settle_ship });
@@ -1061,7 +938,6 @@ impl Game {
     }
     /// Advance both ships' afterburners and the boosted travel clock.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn tick_boosts(&mut self) {
         self.each_ship(self.seated(), boost_ship);
         if self.boost_active() {
@@ -1073,15 +949,8 @@ impl Game {
     }
     /// Clearing a boss section awards each flying player a life.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_aux")]
     fn award_lives(&mut self) {
         let cap = if self.story_mode { 99 } else { 3 };
-        #[cfg(target_arch = "mos")]
-        // SAFETY: coop.S updates the lives of the one resident Game.
-        unsafe {
-            coop_award_lives(self, cap)
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             // Lives stay at most `cap` (99 in Story mode); a retired ship
             // (no lives) stays retired.
@@ -1093,14 +962,6 @@ impl Game {
             }
         }
     }
-    /// A boss refill reaches both ships.
-    #[cfg(target_arch = "mos")]
-    #[inline(always)]
-    fn refill_ships(&mut self) {
-        // SAFETY: coop.S updates the ships of the one resident Game.
-        unsafe { coop_refill_ships(self) }
-    }
-    #[cfg(not(target_arch = "mos"))]
     fn refill_ships(&mut self) {
         self.shield = 100;
         self.bombs = 3;
@@ -1109,14 +970,6 @@ impl Game {
             self.reserve.bombs = 3;
         }
     }
-    /// Seat a fresh ship in front: the starting shield, bombs and lives.
-    #[cfg(target_arch = "mos")]
-    #[inline(always)]
-    fn join_ship(&mut self) {
-        // SAFETY: coop.S seats a fresh front ship in the one resident Game.
-        unsafe { coop_join_ship(self) }
-    }
-    #[cfg(not(target_arch = "mos"))]
     fn join_ship(&mut self) {
         let now = self.reserve.controls.now;
         // SAFETY: the leading `size_of::<Ship>()` bytes are the ship fields
@@ -1139,7 +992,6 @@ impl Game {
     /// Keep held controls and charge timing current while paused, discarding
     /// actions and tap history so gestures cannot cross the pause boundary.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn sample_paused_input(&mut self, bits: u8, ms: u16) {
         self.controls.sample(InputSample {
             bits,
@@ -1210,7 +1062,6 @@ impl Game {
     }
     /// Select terminal simulation independently of the active scene/model bank.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_aux")]
     pub fn simulation_profile(&self) -> u8 {
         if self.mode == Mode::Playing
             || (self.mode == Mode::Attract
@@ -1248,7 +1099,6 @@ impl Game {
     /// following the beat's phase between whole ticks (`wave`).
     #[inline(always)]
     fn camera_y(&self) -> i16 {
-        #[cfg(not(target_arch = "mos"))]
         if self.fast() && matches!(self.mode, Mode::Title | Mode::Attract) {
             let base = if self.mode == Mode::Title { 0 } else { 40 };
             return base + (self.wave(2) >> 6);
@@ -1290,9 +1140,6 @@ impl Game {
     /// one 20 ms beat) or at 120 (twelve ticks are five beats; `rate`).
     pub fn set_tick_hz(&mut self, hz: u32) {
         assert!(hz == 50 || hz == 120, "the simulation ticks at 50 or 120 Hz");
-        #[cfg(target_arch = "mos")]
-        assert!(hz == 50, "the C64 ticks at 50 Hz");
-        #[cfg(not(target_arch = "mos"))]
         {
             self.tempo = Tempo { fast: hz == 120, ..Tempo::NEW };
         }
@@ -1305,17 +1152,11 @@ impl Game {
     /// constant so every fractional term folds away.
     #[inline(always)]
     fn fast(&self) -> bool {
-        #[cfg(target_arch = "mos")]
-        return false;
-        #[cfg(not(target_arch = "mos"))]
         self.tempo.fast
     }
     /// Twelfths of a beat elapsed after the current tick (always 0 at 50 Hz).
     #[inline(always)]
     fn phase(&self) -> u8 {
-        #[cfg(target_arch = "mos")]
-        return 0;
-        #[cfg(not(target_arch = "mos"))]
         self.tempo.phase
     }
     /// The current tick's place in the beat: the phase before it is one
@@ -1341,7 +1182,6 @@ impl Game {
     }
     #[inline(always)]
     fn advance_phase(&mut self) {
-        #[cfg(not(target_arch = "mos"))]
         {
             self.tempo.phase = (self.tempo.phase + self.rate().inc) % rate::BEAT;
         }
@@ -1363,14 +1203,10 @@ impl Game {
     /// The rail's remainder (`Tempo::rail_fine`); always zero at 50 Hz.
     #[inline(always)]
     fn rail_fine(&self) -> u8 {
-        #[cfg(target_arch = "mos")]
-        return 0;
-        #[cfg(not(target_arch = "mos"))]
         self.tempo.rail_fine
     }
     #[inline(always)]
     fn set_rail_fine(&mut self, _v: u8) {
-        #[cfg(not(target_arch = "mos"))]
         {
             self.tempo.rail_fine = _v;
         }
@@ -1378,14 +1214,10 @@ impl Game {
     /// The dust clock's remainder (`Tempo::travel_fine`); always zero at 50 Hz.
     #[inline(always)]
     fn travel_fine(&self) -> u8 {
-        #[cfg(target_arch = "mos")]
-        return 0;
-        #[cfg(not(target_arch = "mos"))]
         self.tempo.travel_fine
     }
     #[inline(always)]
     fn set_travel_fine(&mut self, _v: u8) {
-        #[cfg(not(target_arch = "mos"))]
         {
             self.tempo.travel_fine = _v;
         }
@@ -1395,7 +1227,6 @@ impl Game {
     /// as at 50 Hz, plus the rest of the tick.
     #[inline(always)]
     fn actor_rate(&self, _slot: usize) -> Rate {
-        #[cfg(not(target_arch = "mos"))]
         if self.tempo.newborn & (1 << _slot) != 0 {
             debug_assert!(self.beat());
             return Rate { pre: 0, inc: rate::BEAT + self.phase() };
@@ -1404,14 +1235,12 @@ impl Game {
     }
     #[inline(always)]
     fn mark_newborn(&mut self, _slot: usize) {
-        #[cfg(not(target_arch = "mos"))]
         {
             self.tempo.newborn |= 1 << _slot;
         }
     }
     #[inline(always)]
     fn clear_newborn(&mut self) {
-        #[cfg(not(target_arch = "mos"))]
         {
             self.tempo.newborn = 0;
         }
@@ -1458,8 +1287,6 @@ impl Game {
     }
     // Resident: shared by all SIM tails without enlarging their common prefix.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
-    #[cfg_attr(target_arch = "mos", allow(dead_code))]
     fn tick_boost(&mut self) {
         if !matches!(self.mode, Mode::Playing | Mode::Transition) {
             self.boost_cycle = 0;
@@ -1478,7 +1305,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     fn boost_gauge(&self) -> u8 {
         if self.ship_boost() {
             ((self.boost_cycle - BOOST_COOLDOWN_TICKS) * 255 / BOOST_TICKS) as u8
@@ -1526,7 +1352,6 @@ impl Game {
     /// Bind only a validated page belonging to the current checkpoint. Native
     /// callers do this before selecting the model bank and simulation image.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn bind_stage(&mut self, segment: &Segment<'_>) {
         if segment.index() == self.stage_id {
             self.stage_info = segment.stage_info();
@@ -1544,32 +1369,27 @@ impl Game {
     /// Local scenery clock. The scenery overlay supplies the repeating world
     /// phase, avoiding an overflowing absolute campaign clock.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
     pub fn scenery_ticks(&self) -> u16 {
         self.stage_ticks + self.transition_ticks
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
     pub fn scenery_camera_y(&self) -> i16 {
         self.camera_y()
     }
     /// Sky color follows the active mission section in every camera mode.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
     pub fn sky_color(&self) -> u8 {
         let color = crate::scenery::sky_color(
             self.stage_info.theme,
             self.transition_progress()
                 .map(|(_, elapsed)| (self.stage_info.next_theme, elapsed)),
         );
-        #[cfg(not(target_arch = "mos"))]
         if self.mode == Mode::Victory {
             return crate::victory::fade_color(color, self.menu_ticks);
         }
         color
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels")]
     pub fn hud(&self) -> Hud {
         Hud {
             mode: self.mode,
@@ -1649,7 +1469,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn music_state(&self) -> MusicState {
         match self.mode {
             // The title and complete attract tour share one uninterrupted track.
@@ -1680,7 +1499,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn pop_audio(&mut self) -> Option<AudioEvent> {
         if self.audio_len == 0 {
             return None;
@@ -1694,7 +1512,6 @@ impl Game {
     /// Drain the latest request after simulation catch-up. A later reset cancels
     /// an earlier bomb, while a bomb after a reset starts a fresh effect.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn take_presentation_event(&mut self) -> PresentationEvent {
         let event = self.presentation_event;
         self.presentation_event = PresentationEvent::None;
@@ -1718,7 +1535,6 @@ impl Game {
     }
     // Resident leaf shared by all simulation profiles (and coop.S).
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", export_name = "game_sound_player")]
     extern "C" fn sound_player(&mut self, effect: Effect) {
         // The ship and its muzzle (Z=180/198) share the same integer-X
         // center band, [-9,9]. Player movement changes X/Y only.
@@ -1745,7 +1561,6 @@ impl Game {
         self.devices &= 15;
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.terminal")]
     fn reset_scene(&mut self, mode: Mode, stage_id: u8, stage_ticks: u16) {
         let bits = self.controls.bits;
         let now = self.controls.now;
@@ -1783,7 +1598,6 @@ impl Game {
         // Restore every enum using raw writes before accessing the value again;
         // this does not depend on an enum's unspecified physical representation.
         // The tick rate and its phase belong to the platform, not to a run.
-        #[cfg(not(target_arch = "mos"))]
         let (fast, phase) = (self.tempo.fast, self.tempo.phase);
         unsafe {
             let game = self as *mut Self;
@@ -1798,7 +1612,6 @@ impl Game {
                 });
             }
         }
-        #[cfg(not(target_arch = "mos"))]
         {
             self.tempo = Tempo { fast, phase, ..Tempo::NEW };
         }
@@ -1817,7 +1630,6 @@ impl Game {
     /// Each phase gets ten 20 ms ticks from its first rendered frame; catch-up
     /// may extend a phase, but cannot skip white or the normal-color recovery.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn prepare_damage_feedback_frame(&mut self) {
         let elapsed = self
             .ticks
@@ -1832,7 +1644,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn damage_actor(&mut self, index: usize, damage: u8) -> u8 {
         let previous = self.actors[index].hp;
         let hp = previous.saturating_sub(damage);
@@ -1847,21 +1658,12 @@ impl Game {
     /// changes stages, select the new bank and call `bind_stage` with its checked
     /// segment before querying stage metadata, rendering, or taking another step.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     pub fn tick(&mut self, segment: &Segment<'_>, bank: &AssetBank<'_>) {
         self.bind_stage(segment);
         self.advance_phase();
         self.tick_boosts();
         self.ticks = self.ticks.wrapping_add(self.beat() as u16);
         if self.simulation_profile() == 7 {
-            #[cfg(target_arch = "mos")]
-            unsafe {
-                terminal_step(
-                    (self as *mut Self).cast(),
-                    (bank as *const AssetBank<'_>).cast(),
-                );
-            }
-            #[cfg(not(target_arch = "mos"))]
             self.tick_nonplaying(bank);
             return;
         }
@@ -1920,14 +1722,6 @@ impl Game {
         if segment.index() == section && bank.level() == section && self.beat() {
             self.spawn_encounters(segment, bank);
         }
-        #[cfg(target_arch = "mos")]
-        unsafe {
-            encounter_step(
-                (self as *mut Self).cast(),
-                (bank as *const AssetBank<'_>).cast(),
-            );
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             self.update_actors(bank);
             self.update_boss();
@@ -1951,7 +1745,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.terminal")]
     fn tick_nonplaying(&mut self, bank: &AssetBank<'_>) {
         match self.mode {
             Mode::Title => {
@@ -2039,7 +1832,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.terminal")]
     fn tick_terminal(&mut self) {
         if self.mode == Mode::Victory && self.menu_ticks < crate::victory::REVEAL_TICKS {
             // Consume every reveal gesture, including the tick that reaches the
@@ -2055,8 +1847,6 @@ impl Game {
         self.controls.clear_pending();
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
-    #[cfg_attr(target_arch = "mos", export_name = "game_update_player_controls")]
     #[allow(improper_ctypes_definitions)]
     extern "C" fn update_player_controls(&mut self, bank: &AssetBank<'_>) {
         // Timers count beats; steering and fresh presses act on every tick.
@@ -2092,7 +1882,6 @@ impl Game {
     /// the barrel roll adds a sideways push while it spins, and the hull banks
     /// and pitches with the manoeuvre. Resident: called from the SIM image.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn move_player(&mut self) {
         let push = if self.roll_ticks > 0 {
             self.roll_direction
@@ -2104,7 +1893,6 @@ impl Game {
         flight::step(&mut self.player, &mut self.flight, bits, push, rate);
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn fire_player(&mut self, charge: u8) {
         let damage = 1 + (charge as u16 * 3 / 255) as u8;
         self.add_shot(Shot {
@@ -2127,7 +1915,6 @@ impl Game {
         );
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn add_shot(&mut self, shot: Shot) {
         let slot = if let Some(slot) = self.shots.iter().position(|s| s.kind == 0) {
             slot
@@ -2163,12 +1950,10 @@ impl Game {
         self.missile_targets[slot] = (self.swapped as u8) << 7;
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn enemy_shot(&mut self, position: Vec3) {
         self.enemy_attack(position, 1);
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_aux")]
     fn enemy_attack(&mut self, position: Vec3, pattern: u8) {
         let dz = (position.z - PLAYER_Z).max(32);
         // In co-op, successive ticks aim at alternate live ships.
@@ -2200,7 +1985,6 @@ impl Game {
         self.sound_at(Effect::EnemyFire, position.x, position.z);
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn spawn_encounters(&mut self, segment: &Segment<'_>, bank: &AssetBank<'_>) {
         let local = self.beat_rail() * 8;
         loop {
@@ -2231,7 +2015,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn spawn_encounter(&mut self, mut spawn: Spawn, late: u16, bank: &AssetBank<'_>, token: u8) {
         let mut z = 1800;
         if matches!(spawn.kind, assets::FIGHTER | assets::DIVER | assets::TURRET) {
@@ -2264,7 +2047,6 @@ impl Game {
         self.spawn_actor_at(spawn, late, bank, 1800);
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn spawn_actor_at(&mut self, spawn: Spawn, late: u16, bank: &AssetBank<'_>, z: i16) {
         // Handles host inspection and a delayed segment handoff without replaying
         // an entire section's expired encounters at once.
@@ -2327,7 +2109,6 @@ impl Game {
             self.mark_newborn(slot);
         }
     }
-    #[cfg(not(target_arch = "mos"))]
     fn update_actors(&mut self, bank: &AssetBank<'_>) {
         let step = match self.stage_info.enemy_profile {
             0 => enemies::enemy_lowlands,
@@ -2405,7 +2186,6 @@ impl Game {
         }
         self.clear_newborn();
     }
-    #[cfg(not(target_arch = "mos"))]
     fn update_boss(&mut self) {
         self.update_boss_for(match self.stage_info.boss_kind {
             4 => 3,
@@ -2422,7 +2202,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn update_boss_for(&mut self, kind: u8) {
         if kind == 0 || self.boss_defeated {
             return;
@@ -2475,7 +2254,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn update_shots(&mut self, bank: &AssetBank<'_>) {
         for i in 0..SHOTS {
             let mut s = self.shots[i];
@@ -2571,39 +2349,6 @@ impl Game {
     /// `pos` hits after moving from depth `old_z`.
     #[inline(always)]
     fn shot_target(&self, old_z: i16, pos: &Vec3, bank: &AssetBank<'_>) -> Option<usize> {
-        #[cfg(target_arch = "mos")]
-        {
-            // The native body is `fast_shot_scan` (target-c64/asm/shots.S),
-            // compared against a transcription of the loop below by
-            // tools/test-shots-kernel.py.
-            extern "C" {
-                fn fast_shot_scan(
-                    old_z: i16,
-                    pos: *const Vec3,
-                    actors: *const Actor,
-                    specs: *const u8,
-                    enemy_count: u8,
-                ) -> u8;
-            }
-            // SAFETY: the kernel reads the position, the twelve actor slots
-            // and the bank's descriptors through these pointers and writes
-            // nothing.
-            let slot = unsafe {
-                fast_shot_scan(
-                    old_z,
-                    pos,
-                    self.actors.as_ptr(),
-                    bank.enemy_specs(),
-                    bank.enemy_count(),
-                )
-            };
-            if (slot as usize) < ACTORS {
-                Some(slot as usize)
-            } else {
-                None
-            }
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             for a in 0..ACTORS {
                 let target = &self.actors[a];
@@ -2632,7 +2377,6 @@ impl Game {
     fn set_missile_lock(&mut self, index: usize, target: u8) {
         self.missile_targets[index] = (self.missile_targets[index] & 0x80) | target;
     }
-    #[cfg(not(target_arch = "mos"))]
     fn missile_candidate(
         &self,
         position: Vec3,
@@ -2679,7 +2423,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg(not(target_arch = "mos"))]
     fn missile_target(
         &mut self,
         position: Vec3,
@@ -2726,56 +2469,7 @@ impl Game {
         None
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn steer_missile(&mut self, shot: &mut Shot, target: &mut u8, bank: &AssetBank<'_>) {
-        #[cfg(target_arch = "mos")]
-        {
-            // The native body is `fast_steer_missile` (target-c64/asm/
-            // missile.S): the search below and `missile_velocity`, compared
-            // against a transcription of them by tools/test-missile-kernel.py.
-            #[repr(C)]
-            struct SteerArgs {
-                actors: *const Actor,
-                specs: *const u8,
-                shot: Vec3,
-                bosses: *const BossInstance,
-                enemy_count: u8,
-                boss_count: u8,
-                scale_shift: u8,
-                dx: i8,
-                dy: i8,
-                target: u8,
-                rng: u8,
-            }
-            const _: [(); 19] = [(); core::mem::size_of::<SteerArgs>()];
-            extern "C" {
-                fn fast_steer_missile(args: *mut SteerArgs);
-            }
-            let mut args = SteerArgs {
-                actors: self.actors.as_ptr(),
-                specs: bank.enemy_specs(),
-                shot: shot.pos,
-                bosses: self.bosses.as_ptr(),
-                enemy_count: bank.enemy_count(),
-                boss_count: if self.boss_started && !self.boss_defeated && self.boss_split_ticks == 0 {
-                    self.boss_count() as u8
-                } else { 0 },
-                scale_shift: self.boss_scale_shift(),
-                dx: shot.dx,
-                dy: shot.dy,
-                target: *target,
-                rng: self.missile_rng,
-            };
-            // SAFETY: the kernel reads the twelve actor slots and the bank's
-            // descriptors through the pointers above and writes only dx/dy,
-            // the target lock and random state in this argument record.
-            unsafe { fast_steer_missile(&mut args) };
-            shot.dx = args.dx;
-            shot.dy = args.dy;
-            *target = args.target;
-            self.missile_rng = args.rng;
-        }
-        #[cfg(not(target_arch = "mos"))]
         {
             let (dx, dy) =
                 if let Some((target, closing)) = self.missile_target(shot.pos, target, bank) {
@@ -2792,7 +2486,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn kill_actor(&mut self, index: usize, bank: &AssetBank<'_>) {
         let a = self.actors[index];
         self.actors[index].kind = 0;
@@ -2821,14 +2514,12 @@ impl Game {
     }
     // Shared retirement stays outside the tightly packed simulation profiles.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn clear_hostile_shots(&mut self) {
         for shot in &mut self.shots {
             if shot.kind == 2 { shot.kind = 0; }
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn bomb(&mut self, bank: &AssetBank<'_>) {
         if self.boss_split_ticks != 0 { return; }
         self.bombs -= 1;
@@ -2860,8 +2551,6 @@ impl Game {
         self.explode(Vec3 { x: 0, y: 0, z: 400 }, 1);
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
-    #[cfg_attr(target_arch = "mos", export_name = "game_damage_player")]
     extern "C" fn damage_player(&mut self, amount: u8) {
         if self.invulnerability > 0 || self.mode != Mode::Playing {
             return;
@@ -2896,7 +2585,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.terminal")]
     fn respawn(&mut self) {
         self.presentation_event = PresentationEvent::Reset;
         self.stage_ticks = 0;
@@ -2919,15 +2607,6 @@ impl Game {
         self.boss_defeated = false;
         self.reset_bosses();
     }
-    /// Return the leading ship to its lane at the checkpoint (or, in co-op,
-    /// after being shot down): full shield, a spare bomb, brief invulnerability.
-    #[cfg(target_arch = "mos")]
-    #[inline(always)]
-    fn reset_ship(&mut self) {
-        // SAFETY: coop.S resets the front ship of the one resident Game.
-        unsafe { reset_ship(self) }
-    }
-    #[cfg(not(target_arch = "mos"))]
     fn reset_ship(&mut self) {
         self.player = Vec3 {
             x: if self.swapped { SECOND_SHIP_X } else { 0 },
@@ -2954,7 +2633,6 @@ impl Game {
     // Both callers run in SIM; use its shared helper image to leave resident
     // space for the camera transform and raster sprite interrupt.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
     fn add_pickup(&mut self, pos: Vec3, kind: u8) {
         // Admit every third bomb from either scripted spawns or enemy drops.
         if kind == 2 {
@@ -2969,7 +2647,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn update_pickups(&mut self) {
         let speed = self.st(self.forward_speed());
         let pull = self.st(PICKUP_MAGNET_SPEED);
@@ -3019,7 +2696,6 @@ impl Game {
     }
     /// Award the collected pickup `hit_amount` (1 shield, 2 bomb) to `ships`.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim_aux")]
     fn collect_pickup(&mut self, kind: u8, ships: u8) {
         self.hit_amount = kind;
         self.each_ship(ships, collect_ship);
@@ -3037,13 +2713,11 @@ impl Game {
             ticks: EXPLOSION_TICKS,
             color,
         };
-        #[cfg(not(target_arch = "mos"))]
         {
             self.tempo.explosion_born[index] = self.phase();
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.sim")]
     fn update_explosions(&mut self) {
         let speed = self.st(self.forward_speed());
         let beat = self.beat() as u8;
@@ -3057,7 +2731,6 @@ impl Game {
     /// Emit only constant-color triangles. The host and C64 use the same scene.
     /// Host reference ordering: foreground commands precede scenery at equal depth.
     /// Call `prepare_damage_feedback_frame` after catch-up before rendering.
-    #[cfg(not(target_arch = "mos"))]
     pub fn render(
         &self,
         sink: &mut impl GeometrySink,
@@ -3101,7 +2774,6 @@ impl Game {
     }
     /// Complete host scene with optional downward shadows. Scratch belongs to
     /// the caller and may be reused or released as soon as this method returns.
-    #[cfg(not(target_arch = "mos"))]
     pub fn render_with_shadows(
         &self,
         renderer: &mut crate::render::Renderer,
@@ -3145,7 +2817,6 @@ impl Game {
     /// Collect only value descriptors: the shadow overlay never calls geometry
     /// or scenery code after their execution windows have been replaced.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow")]
     pub fn collect_shadow_casters(
         &self,
         frame: &mut crate::shadow::ShadowFrame,
@@ -3251,7 +2922,6 @@ impl Game {
     }
     /// Runtime sinks budget projected commands. Plain captures retain authoring
     /// order and are deliberately not used to predict projection capacity.
-    #[cfg(not(target_arch = "mos"))]
     fn render_world(
         &self,
         sink: &mut impl GeometrySink,
@@ -3269,7 +2939,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.victory")]
     pub fn render_medal(&self, sink: &mut impl GeometrySink, bank: &AssetBank<'_>) {
         // Match the ship's sink type so native meshes share one bounded
         // transform/vertex-cache implementation in the geometry prefix.
@@ -3290,7 +2959,6 @@ impl Game {
     /// The level-name splash temporarily hides it until the banner clears.
     /// Native callers run this in SHADOW while the shared projector is loaded.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.shadow.final")]
     pub fn reticle_position(&self) -> Option<(i16, i16)> {
         if !matches!(self.mode, Mode::Playing | Mode::Transition)
             || crate::hud::sector_banner_active(self.mode, self.stage_ticks * 8)
@@ -3304,21 +2972,11 @@ impl Game {
             y: ship.player.y - self.camera_y(),
             z: crate::reticle::DISTANCE,
         };
-        #[cfg(target_arch = "mos")]
-        {
-            extern "C" { fn fast_project(point: *const Vec3, out: *mut [i16; 2]); }
-            let mut out = [0; 2];
-            // One aim sample never benefits from the geometry vertex cache.
-            unsafe { fast_project(&point, &mut out) };
-            Some((out[0], out[1]))
-        }
-        #[cfg(not(target_arch = "mos"))]
         Some(crate::projection::project(point))
     }
     /// Draw prepared foreground state without advancing presentation timers.
     /// Call `prepare_damage_feedback_frame` once before drawing a new frame.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     pub fn render_foreground(
         &self,
         sink: &mut impl GeometrySink,
@@ -3399,7 +3057,6 @@ impl Game {
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     fn render_effects(&self, sink: &mut SceneBudget<'_, impl GeometrySink>) {
         for s in &self.shots {
             if s.kind != 0 {
@@ -3436,10 +3093,7 @@ impl Game {
             if e.ticks > 0 {
                 let checkpoint = sink.begin_group();
                 // Three units a beat, and its share of them since the beat.
-                #[cfg(not(target_arch = "mos"))]
                 let grown = self.tween(3, self.tempo.explosion_born[_index]);
-                #[cfg(target_arch = "mos")]
-                let grown = 0;
                 diamond(sink, e.pos, 4 + (EXPLOSION_TICKS - e.ticks) as i16 * 3 + grown, e.color);
                 sink.finish_group(checkpoint);
             }
@@ -3448,7 +3102,6 @@ impl Game {
     // Native scenic flights load only the shared GEOMETRY prefix. This tail
     // remains reachable exclusively while the complete combat overlay is loaded.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry.combat")]
     fn render_combat(&self, sink: &mut SceneBudget<'_, impl GeometrySink>, bank: &AssetBank<'_>) {
         self.render_bosses(sink, bank);
         self.render_effects(sink);
@@ -3549,7 +3202,6 @@ impl Game {
     /// records carry STATIC_SKY; `Renderer::project_scenery` applies the sky
     /// parallax when it replays them, so staging has no camera state.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.scenery")]
     pub fn stage_scenery(&self, sink: &mut crate::scenery::SceneSink<'_>, segment: &Segment<'_>) {
         if self.mode == Mode::Victory && self.menu_ticks >= crate::victory::FADE_TICKS {
             return;
@@ -3567,7 +3219,6 @@ impl Game {
     }
     /// Host reference: scenery as it reaches the projector, sky parallax
     /// included, in staging order.
-    #[cfg(not(target_arch = "mos"))]
     pub fn render_scenery(&self, sink: &mut impl GeometrySink, segment: &Segment<'_>) {
         struct SkyDrift<'a, S: ?Sized> {
             sink: &'a mut S,
@@ -3605,17 +3256,10 @@ impl Game {
             // vertical float takes 1024 ticks (20.48 s), on both PAL and NTSC.
             [self.wave(1) >> 2, self.wave(2) >> 5]
         } else {
-            #[cfg(target_arch = "mos")]
-            {
-                // Simulation keeps `view` on the flying ships every tick.
-                [self.view[0], self.view[1] >> 1]
-            }
-            #[cfg(not(target_arch = "mos"))]
             [self.view_x(), self.view_y() >> 1]
         }
     }
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.render_aux")]
     fn ship_exhaust(&self, ship: &Ship) -> u16 {
         let phase = if self.mode == Mode::Victory {
             self.ticks.wrapping_sub(self.menu_ticks)
@@ -3659,7 +3303,6 @@ impl Game {
     /// The flight model's pitch (nose up while climbing) plus the authored
     /// ascent of the orbital bridge.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.render_aux")]
     fn ship_pitch(&self, ship: &Ship) -> u8 {
         let flight = (ship.flight.pitch >> 8) as u8;
         if self.mode != Mode::Transition || self.stage_info.bridge_profile != 3 {
@@ -3703,7 +3346,6 @@ impl Game {
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.shadow")]
 fn shadow_model(
     bank: &AssetBank<'_>,
     id: u8,
@@ -3726,7 +3368,6 @@ fn shadow_model(
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
 fn placement_random(value: u8) -> u8 {
     (value >> 1) ^ if value & 1 != 0 { 0xb8 } else { 0 }
 }
@@ -3768,7 +3409,6 @@ impl<S: GeometrySink> SceneBudget<'_, S> {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     fn finish_group(
         &mut self,
         (count, checkpoint): (u16, Option<crate::render::Checkpoint>),
@@ -3787,7 +3427,6 @@ impl<S: GeometrySink> SceneBudget<'_, S> {
 }
 impl<S: GeometrySink> GeometrySink for SceneBudget<'_, S> {
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
     fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: u8, flags: u8) {
         let before = self.sink.checkpoint();
         if before.is_some() || self.count < self.limit {
@@ -3811,89 +3450,6 @@ impl<S: GeometrySink> GeometrySink for SceneBudget<'_, S> {
                 self.sink.checkpoint().unwrap().triangle_count - before.triangle_count
             });
         }
-    }
-    /// The asm mesh path: `fast_emit_mesh` transforms the instance once into
-    /// the vertex records at $E000 and emits its unclipped faces straight into
-    /// the resident renderer, applying this budget, camera and overrides.
-    /// Faces that straddle the near plane come back one at a time and take
-    /// the inner sink's clipping path, exactly as the reference does.
-    #[cfg(target_arch = "mos")]
-    #[inline(never)]
-    #[link_section = ".phase.geometry"]
-    fn mesh(
-        &mut self,
-        bank: &AssetBank<'_>,
-        id: u8,
-        position: Vec3,
-        yaw: u8,
-        pitch: u8,
-        roll: u8,
-        half: bool,
-    ) {
-        #[repr(C)]
-        struct MeshArgs {
-            vertices: *const u8,
-            faces: *const u8,
-            matrix: *const [[i16; 3]; 3],
-            position: Vec3,
-            camera_y: i16,
-            vertex_count: u8,
-            face_count: u8,
-            shift: u8,
-            flags: u8,
-            color: u8,
-            face_color: u8,
-            indices: [u8; 3],
-        }
-        extern "C" {
-            fn fast_emit_mesh(args: *mut MeshArgs, start: u8) -> u8;
-        }
-        const _: [(); 23] = [(); core::mem::size_of::<MeshArgs>()];
-        const RECORDS: usize = 0xE000;
-        let before = self
-            .sink
-            .checkpoint()
-            .expect("native mesh needs a projected sink");
-        let rotation = crate::math::RotationMatrix::new(yaw, pitch, roll);
-        let mesh = crate::asteroid::mesh_data(bank, id, position.z, half);
-        let mut args = MeshArgs {
-            vertices: mesh.vertices,
-            faces: mesh.faces,
-            matrix: &rotation.m,
-            position,
-            camera_y: self.camera_y,
-            vertex_count: mesh.vertex_count,
-            face_count: mesh.face_count,
-            shift: mesh.shift,
-            flags: self.extra_flags,
-            color: self.color_override,
-            face_color: 0,
-            indices: [0; 3],
-        };
-        let mut face = 0;
-        loop {
-            // SAFETY: the kernel reads this validated bank's mesh, writes the
-            // idle raster-tail region and the single resident renderer, and
-            // returns either face_count or the index of a face to clip.
-            face = unsafe { fast_emit_mesh(&mut args, face) };
-            if face >= args.face_count {
-                break;
-            }
-            let corner = |index: u8| -> Vec3 {
-                // SAFETY: the kernel stored every vertex's camera-space point
-                // at the start of its 16-byte record.
-                unsafe { ((RECORDS + index as usize * 16) as *const Vec3).read() }
-            };
-            self.sink.triangle(
-                corner(args.indices[0]),
-                corner(args.indices[1]),
-                corner(args.indices[2]),
-                args.face_color,
-                args.flags,
-            );
-            face += 1;
-        }
-        self.count += self.sink.checkpoint().unwrap().triangle_count - before.triangle_count;
     }
 }
 // One resident copy keeps foreground GEOMETRY below its projection-helper
@@ -3925,7 +3481,6 @@ fn actor_center_sim(actor: &Actor, bank: &AssetBank<'_>) -> Vec3 {
     }
 }
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.sim_aux")]
 fn actor_center_y(kind: u8, y: i16, flags: u8, bank: &AssetBank<'_>) -> i16 {
     y + match kind {
         assets::ROCK => {
@@ -3965,7 +3520,6 @@ fn close_xy(a: Vec3, b: Vec3, radius: i16) -> bool {
     (a.x - b.x).abs() <= radius && (a.y - b.y).abs() <= radius
 }
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.sim_extra")]
 fn magnet_coordinate(current: i16, target: i16, pull: i16) -> i16 {
     // The caller has proved both axes are within 64 units. Narrow only that
     // bounded difference, keeping the coordinates and result fully signed.
@@ -3980,12 +3534,10 @@ fn magnet_coordinate(current: i16, target: i16, pull: i16) -> i16 {
     }
 }
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.sim_aux")]
 fn enemy_velocity(player: i16, origin: i16, dz: i16) -> i8 {
     ((player.saturating_sub(origin).clamp(-512, 512) * 18) / dz).clamp(-8, 8) as i8
 }
 #[inline(never)]
-#[cfg(not(target_arch = "mos"))]
 fn missile_velocity(error: i16, closing: i16, dz: i16) -> i8 {
     // Clamp before multiplying so all guidance arithmetic stays signed 16-bit.
     // The product wraps and the division truncates toward zero, exactly as
@@ -3998,90 +3550,11 @@ fn ship_flying(ship: &Ship) -> bool {
     ship.lives != 0 && ship.respawn_ticks == 0
 }
 /// The ship is flying within `radius` of `pos` in X and Y.
-#[cfg(not(target_arch = "mos"))]
 fn ship_near(ship: &Ship, pos: &Vec3, radius: i16) -> bool {
     ship_flying(ship) && close_xy(*pos, ship.player, radius)
 }
-#[cfg(target_arch = "mos")]
-#[allow(improper_ctypes)]
-extern "C" {
-    fn coop_swap(game: *mut Game);
-    fn coop_each(game: *mut Game, action: unsafe extern "C" fn(&mut Game), ships: u8);
-    fn coop_near(pos: *const Vec3, radius: u8) -> u8;
-    fn coop_update_ships(game: *mut Game, bank: &AssetBank<'_>, fly: bool);
-    fn coop_ship_down(game: *mut Game) -> u8;
-    fn coop_target(select: u8) -> u16;
-    fn coop_award_lives(game: *mut Game, cap: u8);
-    fn coop_refill_ships(game: *mut Game);
-    fn coop_hit_ships(game: *mut Game, pos: *const Vec3, ships: u8, amount: u8);
-    fn coop_route(game: *mut Game, sample: *const DeviceSample) -> u8;
-    fn coop_join_ship(game: *mut Game);
-    fn coop_held(game: *const Game, bits: *const [u8; 3]) -> u16;
-    // `each_ship` actions, sharing their host names below.
-    #[link_name = "coop_collect_ship"]
-    fn collect_ship(game: &mut Game);
-    #[link_name = "coop_boost_ship"]
-    fn boost_ship(game: &mut Game);
-    #[link_name = "coop_reset_ship"]
-    fn reset_ship(game: &mut Game);
-}
 // coop.S addresses these fields absolutely in the resident Game.
-#[cfg(target_arch = "mos")]
-const _: () = {
-    use core::mem::{offset_of, size_of};
-    assert!(size_of::<Ship>() == 49);
-    assert!(offset_of!(Game, reserve) == 49);
-    assert!(offset_of!(Game, devices) == 98);
-    assert!(offset_of!(Game, swapped) == 99);
-    assert!(offset_of!(Game, view) == 100);
-    assert!(offset_of!(Game, hit_amount) == 104);
-    assert!(offset_of!(Game, ship_bank) == 112);
-    assert!(offset_of!(Game, hit_at) == 106);
-    assert!(offset_of!(Game, aim) == 114);
-    assert!(offset_of!(Game, aim_turn) == 118);
-    assert!(offset_of!(Game, start_lives) == 119);
-    assert!(offset_of!(Game, staged) == 120);
-    assert!(offset_of!(Game, mode) == 128);
-    assert!(offset_of!(InputSample, ms) == 0 && offset_of!(InputSample, bits) == 2);
-    assert!(offset_of!(InputSample, pressed) == 3 && size_of::<InputSample>() == 4);
-    assert!(Mode::Respawning as u8 == 2);
-    assert!(DEVICE_KEYBOARD == 2 && FIRE == 0x10 && BOOST == 0x20);
-
-    assert!(Mode::Playing as u8 == 1 && Mode::Transition as u8 == 6);
-    assert!(BOOST_TICKS + BOOST_COOLDOWN_TICKS == 300 && BOOST_COOLDOWN_TICKS == 200);
-    assert!(Effect::Roll as u8 == 5);
-    assert!(offset_of!(Controls, now) == 0);
-    assert!(offset_of!(Controls, released_at) == 2);
-    assert!(offset_of!(Controls, flags) == 11);
-    assert!(offset_of!(Controls, cached_charge) == 12);
-    assert!(offset_of!(Controls, roll_pending) == 14);
-    assert!(offset_of!(Ship, player) == 15);
-    assert!(offset_of!(Ship, flight) == 21);
-    assert!(size_of::<Flight>() == 10);
-    assert!(offset_of!(Ship, score) == 31);
-    assert!(offset_of!(Ship, boost_cycle) == 35);
-    assert!(offset_of!(Ship, shield) == 37);
-    assert!(offset_of!(Ship, bombs) == 38);
-    assert!(offset_of!(Ship, lives) == 40);
-    assert!(offset_of!(Ship, shot_cooldown) == 41);
-    assert!(offset_of!(Ship, invulnerability) == 42);
-    assert!(offset_of!(Ship, hit_flash_ticks) == 43);
-    assert!(offset_of!(Ship, roll_ticks) == 44);
-    assert!(offset_of!(Ship, roll_cooldown) == 45);
-    assert!(offset_of!(Ship, respawn_ticks) == 47);
-    assert!(SECOND_SHIP_X == 48 && PLAYER_Z == 180 && SCORE_UNIT == 25);
-    assert!(FIRE_ARMED | LEFT_ARMED | RIGHT_ARMED | BOOST_ACTIVE == 0x87);
-    assert!(BOOST_PENDING | BOOST_ACTIVE == 0xc0);
-};
-/// coop.S: a rolling front ship deflects the projectile at `hit_at`.
-#[cfg(target_arch = "mos")]
-#[link_section = ".phase.sim_extra"]
-#[export_name = "game_explode_hit"]
-extern "C" fn explode_hit(game: &mut Game) {
-    game.explode(game.hit_at, 3);
-}
 // `each_ship` actions: each acts on the ship currently in front.
-#[cfg(not(target_arch = "mos"))]
 extern "C" fn hit_ship(game: &mut Game) {
     if game.hit_dodge && game.roll_ticks != 0 {
         game.explode(game.hit_at, 3);
@@ -4089,7 +3562,6 @@ extern "C" fn hit_ship(game: &mut Game) {
         game.damage_player(game.hit_amount);
     }
 }
-#[cfg(not(target_arch = "mos"))]
 extern "C" fn collect_ship(game: &mut Game) {
     if game.hit_amount == 1 {
         game.shield = game.shield.saturating_add(60).min(100);
@@ -4098,7 +3570,6 @@ extern "C" fn collect_ship(game: &mut Game) {
     }
     game.score = game.score.saturating_add(50 / SCORE_UNIT as u16);
 }
-#[cfg(not(target_arch = "mos"))]
 extern "C" fn fly_ship(game: &mut Game) {
     if game.respawn_ticks != 0 {
         game.respawn_ticks -= game.beat() as u8;
@@ -4112,12 +3583,10 @@ extern "C" fn fly_ship(game: &mut Game) {
     }
     game.controls.clear_pending();
 }
-#[cfg(not(target_arch = "mos"))]
 extern "C" fn settle_ship(game: &mut Game) {
     game.controls.clear_pending();
 }
 /// A downed or retired co-op ship cannot light its afterburner.
-#[cfg(not(target_arch = "mos"))]
 extern "C" fn boost_ship(game: &mut Game) {
     if ship_flying(game.front()) {
         game.tick_boost();
@@ -4126,7 +3595,6 @@ extern "C" fn boost_ship(game: &mut Game) {
         game.controls.flags &= !(BOOST_PENDING | BOOST_ACTIVE);
     }
 }
-#[cfg(not(target_arch = "mos"))]
 extern "C" fn reset_ship(game: &mut Game) {
     game.reset_ship();
 }
@@ -4134,24 +3602,19 @@ extern "C" fn reset_ship(game: &mut Game) {
 /// `fast_emit_mesh` applies the same table, `SHIP2_COLORS`, natively.
 pub(crate) const SECOND_SHIP_COLORS: [u8; 16] = [0, 1, 2, 3, 4, 5, 2, 7, 8, 9, 10, 11, 12, 13, 10, 15];
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
 fn tri(sink: &mut impl GeometrySink, a: Vec3, b: Vec3, c: Vec3, color: u8) {
     sink.triangle(a, b, c, color, 0);
 }
 // Each byte selects x from its low two bits and y from its next two bits.
 // Keep the original face order: equal-depth sorting preserves the shield rim
 // before its inset, and partial scene budgets retain the same triangle prefix.
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry.data")]
 static DIAMOND_FACES: [[u8; 3]; 2] = [[4, 9, 6], [4, 6, 1]];
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry.data")]
 static SHIELD_FACES: [[u8; 3]; 3] = [[8, 10, 6], [8, 6, 4], [4, 6, 1]];
 // The bomb pickup is the HUD's bomb icon: a solid rectangle split along one
 // diagonal, wound like the diamond.
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry.data")]
 static BOMB_FACES: [[u8; 3]; 2] = [[8, 10, 2], [8, 2, 0]];
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
 fn flat_shape(
     sink: &mut impl GeometrySink,
     p: Vec3,
@@ -4178,13 +3641,11 @@ fn flat_shape(
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
 fn diamond(sink: &mut impl GeometrySink, p: Vec3, r: i16, color: u8) {
     flat_shape(sink, p, r, r, color | color << 4, &DIAMOND_FACES);
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry.combat")]
 fn cave_flyer_proxy(sink: &mut impl GeometrySink, bank: &AssetBank<'_>, kind: u8, p: Vec3) {
     // Both cave flyers store left wing, right wing, crown and keel at 1..=4.
     // Flatten their front silhouette to two facets, retaining the skimmer's
@@ -4202,7 +3663,6 @@ fn cave_flyer_proxy(sink: &mut impl GeometrySink, bank: &AssetBank<'_>, kind: u8
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry.combat")]
 fn actor_proxy(
     sink: &mut impl GeometrySink,
     bank: &AssetBank<'_>,
@@ -4230,7 +3690,6 @@ fn actor_proxy(
 }
 
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
 fn shield_pickup(sink: &mut impl GeometrySink, p: Vec3) {
     // Paint the pale rim before the green inset. Equal depths retain this
     // order, keeping the camera-facing shield to six triangles in total.
@@ -4244,7 +3703,6 @@ fn shield_pickup(sink: &mut impl GeometrySink, p: Vec3) {
 /// The HUD's bomb icon as a camera-facing 4:3 rectangle with the shield
 /// pickup's pale rim: rim first, then the purple inset at equal depth.
 #[inline(never)]
-#[cfg_attr(target_arch = "mos", link_section = ".phase.geometry")]
 fn bomb_pickup(sink: &mut impl GeometrySink, p: Vec3) {
     // Keep at least one projected pixel of pale rim on purple skies. The
     // projection scales are 80 horizontally and 133 vertically; these cheap

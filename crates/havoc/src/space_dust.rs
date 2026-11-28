@@ -20,14 +20,12 @@ impl SpaceDustFrame {
     /// The shared 50 Hz clock continues across crossings and wraps naturally.
     /// These particles are screen-space background ink, never game actors.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels_aux")]
     pub fn prepare(&mut self, stage: u8, mode: Mode, ticks: u16) -> Option<&Self> {
         self.build(stage, mode, ticks, 0)
     }
 
     /// `prepare` between two beats: `fine` twelfths of a beat beyond `ticks`,
     /// so the dust moves on every tick of a game that ticks faster than 50 Hz.
-    #[cfg(not(target_arch = "mos"))]
     pub fn prepare_fine(&mut self, stage: u8, mode: Mode, ticks: u16, fine: u8) -> Option<&Self> {
         self.build(stage, mode, ticks, fine)
     }
@@ -95,7 +93,6 @@ impl SpaceDustFrame {
 
     /// Called after clearing, before triangles, so even black geometry occludes.
     #[inline(never)]
-    #[cfg_attr(target_arch = "mos", link_section = ".phase.pixels_aux")]
     pub(crate) fn draw_band(&self, band: u8, canvas: &mut impl crate::render::Canvas) {
         for &(x, y) in &self.positions {
             if y >> 3 == band {
